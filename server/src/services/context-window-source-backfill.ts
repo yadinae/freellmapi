@@ -12,7 +12,12 @@
 // only claim the stamp can honestly make without an audit trail:
 // "this value is consistent with the vendor's own page". Every other
 // pre-provenance row keeps source NULL — unknown provenance, not
-// documented.
+// documented. The order is safe because the documented backfill and
+// the sync never touch a NULL-source row whose stored value is neither
+// NULL nor a known platform stamp: such a row survives both before
+// this endpoint runs, and keeps NULL (unprotected but unlabelled)
+// after it — the stamp only ever labels rows whose value the vendor
+// page already agrees with.
 //
 // Why not stamp everything (the OpenLLM shape): OpenLLM's sync only
 // fills a MISSING window, so a mislabelled row is harmless there. This

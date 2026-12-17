@@ -54,6 +54,14 @@ describe('classifyFailedStep', () => {
     expect(classifyFailedStep('API error 429: exceeded this model context window limit (24000)', 32768, true)).toBeNull();
   });
 
+  it('never reads an exact window out of a "rate limit" / TPM error that quotes one (review R2 P1)', () => {
+    // The write path gates on the same throughput predicate: if the
+    // classifier concluded a window here, the dry run would promise a
+    // write the real run refuses to make.
+    expect(classifyFailedStep('Rate limit exceeded: context window limit (24000)', 32768)).toBeNull();
+    expect(classifyFailedStep('Request too large for model `x` on tokens per minute (TPM): Limit 30000, context window limit (24000)', 32768, true)).toBeNull();
+  });
+
   it('refuses the fallback without length wording and without a confirmed rung', () => {
     expect(classifyFailedStep('something went wrong', 65536)).toBeNull();
   });
@@ -64,6 +72,12 @@ describe('isRateLimitedOutcome / isTimeoutOutcome', () => {
     expect(isRateLimitedOutcome({ error: 'Too Many Requests' })).toBe(true);
     expect(isRateLimitedOutcome({ httpStatus: 429 })).toBe(true);
     expect(isRateLimitedOutcome({ httpStatus: 400, error: 'bad request' })).toBe(false);
+  });
+
+  it('treats throughput wording as rate-limited (review R2 P1)', () => {
+    expect(isRateLimitedOutcome({ error: 'Rate limit exceeded' })).toBe(true);
+    expect(isRateLimitedOutcome({ error: 'Request too large for model `x` on tokens per minute (TPM)' })).toBe(true);
+    expect(isRateLimitedOutcome({ error: 'exceeded this model context window limit (24000)' })).toBe(false);
   });
 
   it('treats timeouts as timeouts', () => {
@@ -126,6 +140,19 @@ describe('probeModelLadder', () => {
       platform: 'nvidia',
       modelId: 'm',
       chat: markerChat([32768], { size: 65536, error: 'Too Many Requests', httpStatus: 429 }),
+    });
+    expect(result.conclusion).toBe('rate-limited');
+    expect(result.stopPlatform).toBe(true);
+  });
+
+  it('stops the platform on throughput wording with no status (review R2 P1)', async () => {
+    // "Rate limit exceeded" quoting a window must stop the platform,
+    // not conclude a window: the classifier and the learner both
+    // refuse it as throughput.
+    const result = await probeModelLadder({
+      platform: 'nvidia',
+      modelId: 'm',
+      chat: markerChat([32768], { size: 65536, error: 'Rate limit exceeded: context window limit (24000)' }),
     });
     expect(result.conclusion).toBe('rate-limited');
     expect(result.stopPlatform).toBe(true);
@@ -278,5 +305,44 @@ describe('runContextWindowProbe', () => {
       modelId: 'probe-c',
     });
     expect(result.models[1].skipReason).toBe('known-window');
+  });
+
+  it('enforces the per-run model cap in the service, not only at the route (review R2 P2)', async () => {
+    const models = Array.from({ length: 11 }, (_, i) => ({ platform: 'nvidia', modelId: `probe-cap-${i}` }));
+    await expect(runContextWindowProbe({ dryRun: true, models, callModel: exactErrorChat })).rejects.toThrow(
+      'at most 10 models per probe run, got 11',
+    );
+  });
+
+  it('a platform-rate-limited skip echoes the stored spelling (review R2 P2)', async () => {
+    getDb().prepare(
+      `INSERT INTO models (platform, model_id, display_name, intelligence_rank, speed_rank, context_window, paid_input_per_m, enabled)
+       VALUES ('nvidia', 'probe-e', 'M', 50, 50, NULL, NULL, 1)`,
+    ).run();
+    const rateLimitChat = async (_platform: string, modelId: string, _id: number, prompt: string): Promise<ProbeStepCall> => {
+      if (modelId === 'probe-c') {
+        return { ok: false, latencyMs: 10, httpStatus: 429, error: 'API error 429: Too Many Requests' };
+      }
+      const marker = prompt.match(/PROBE-MARK-[0-9a-f]+/)?.[0] ?? '';
+      return { ok: true, latencyMs: 10, text: marker };
+    };
+    const result = await runContextWindowProbe({
+      dryRun: true,
+      models: [
+        { platform: 'NVIDIA', modelId: 'Probe-C' },
+        { platform: 'NVIDIA', modelId: 'Probe-E' },
+      ],
+      callModel: rateLimitChat,
+    });
+    expect(result.probed).toBe(1);
+    expect(result.skipped).toBe(1);
+    expect(result.models[0].conclusion).toBe('rate-limited');
+    // Requested as 'Probe-E' on 'NVIDIA': the skip echoes the stored row.
+    expect(result.models[1]).toMatchObject({
+      status: 'skipped',
+      skipReason: 'platform-rate-limited',
+      platform: 'nvidia',
+      modelId: 'probe-e',
+    });
   });
 });

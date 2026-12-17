@@ -31,6 +31,24 @@ describe('buildModelListing contextWindowSource', () => {
     expect(entry!.contextWindowSource).toBe('error-exact');
   });
 
+  it('ranks error-exact above error-approx above documented on a tie (review R2 P2)', () => {
+    seedModel('groq', 'tie-model-2', 131072, 'documented');
+    seedModel('nvidia', 'tie-model-2', 131072, 'error-approx');
+    const entry = buildModelListing().models.find((m) => m.id === 'tie-model-2');
+    expect(entry).toBeDefined();
+    expect(entry!.contextWindowSource).toBe('error-approx');
+  });
+
+  it('ranks error-exact above error-approx when both share the window', () => {
+    // Approx row inserted FIRST: under the old equal rank the first
+    // row won; exact must win now.
+    seedModel('groq', 'tie-model-3', 131072, 'error-approx');
+    seedModel('nvidia', 'tie-model-3', 131072, 'error-exact');
+    const entry = buildModelListing().models.find((m) => m.id === 'tie-model-3');
+    expect(entry).toBeDefined();
+    expect(entry!.contextWindowSource).toBe('error-exact');
+  });
+
   it('reads an unknown stored source as null', () => {
     seedModel('groq', 'weird-source-model', 8192, 'weird');
     const entry = buildModelListing().models.find((m) => m.id === 'weird-source-model');

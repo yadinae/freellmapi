@@ -22,7 +22,7 @@ import {
 import { ensureAllModelsInProfiles } from './profile-models.js';
 import { applyKeylessDefaults } from './keyless-defaults.js';
 import { resolveCatalogCapabilities } from '../lib/model-capabilities.js';
-import { documentedContextWindow, isFeedContextWindowStamp } from '../lib/documented-context-windows.js';
+import { documentedContextWindow, isKnownPlatformStamp } from '../lib/documented-context-windows.js';
 
 // Generative-media modalities are routed into the separate media_models table
 // (see services/media.ts), never into the chat `models` table.
@@ -719,7 +719,7 @@ function applyCatalogInner(db: Db, catalog: Catalog): NonNullable<SyncResult['co
         tpm: m.limits.tpm,
         tpd: m.limits.tpd,
         monthlyTokenBudget: m.monthlyTokenBudget,
-        // Context window, three-way precedence (Phase 3):
+        // Context window, precedence (Phase 3):
         //  1. a window learned from a provider error (source
         //     'error-exact' / 'error-approx') is a live measurement and
         //     is NEVER overwritten by the sync — the old code wrote the
@@ -728,28 +728,39 @@ function applyCatalogInner(db: Db, catalog: Catalog): NonNullable<SyncResult['co
         //     backfill would then skip forever. The stored window is
         //     written back verbatim (updateModel sets the column
         //     unconditionally), so the value survives the sync intact.
+        //     A NULL stored window with an error source stays NULL:
+        //     the feed value must never fill it, or the row would
+        //     again claim a measurement it does not hold.
         //     (Recovery: if a provider later fixes its endpoint, the
         //     learned low value stays pinned — same tradeoff as OpenLLM,
         //     whose sync only fills missing windows. Re-probing is the
         //     way back up; learn never raises a window.)
-        //  2. otherwise the vendor-documented window wins, but ONLY
-        //     when the feed carries no per-model information: feed NULL
-        //     or the platform stamp (nvidia 8192, cloudflare 131072,
-        //     anthropic 200000 — see isFeedContextWindowStamp). Any
-        //     other feed value is treated as adapter-reported and wins
-        //     over the table, per the table's own rule.
-        //  3. a feed value that is neither NULL nor a stamp is kept as
-        //     reported. The sync does not stamp context_window_source;
-        //     the source backfill labels documented rows afterwards.
+        //  2. a stored window that is neither NULL nor a known platform
+        //     stamp may also be a live measurement — source NULL
+        //     predates provenance tracking, so the value is the only
+        //     evidence — and is likewise never overwritten, by the feed
+        //     or by the documented table. (Review R2 P0: narrowing only
+        //     the source backfill left this hole — the documented
+        //     backfill, which runs first, and the sync itself both
+        //     overwrote such rows.)
+        //  3. only a gap (NULL) or a known platform stamp is repaired:
+        //     the vendor-documented window wins when the feed carries
+        //     no per-model information (feed NULL or the platform
+        //     stamp); any other feed value is adapter-reported and
+        //     wins over the table. The sync does not stamp
+        //     context_window_source; the source backfill labels
+        //     documented rows afterwards.
         contextWindow: (() => {
           const errorLearned =
             row?.context_window_source === 'error-exact' ||
             row?.context_window_source === 'error-approx';
-          if (errorLearned) return row?.context_window ?? m.contextWindow;
+          if (errorLearned) return row?.context_window ?? null;
+          const stored = row?.context_window ?? null;
+          if (stored != null && !isKnownPlatformStamp(m.platform, stored)) return stored;
           const documented = documentedContextWindow(m.platform, m.modelId);
           if (
             documented != null &&
-            (m.contextWindow == null || isFeedContextWindowStamp(m.platform, m.contextWindow))
+            (m.contextWindow == null || isKnownPlatformStamp(m.platform, m.contextWindow))
           ) {
             return documented;
           }

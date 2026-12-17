@@ -1830,6 +1830,18 @@ const UNKNOWN_WINDOW_FRACTION = 0.9;
 // (OpenLLM pilot: a 429 must never become a window via the 0.9x fallback).
 const THROUGHPUT_REJECTION = /per (minute|day)|\btp[md]\b|rate.?limit|too many requests|\b429\b/i;
 
+/**
+ * Shared throughput gate: true when the message is about a rate or
+ * quota ceiling rather than a window. learnContextWindowFromError and
+ * the probe's classifyFailedStep must agree on it — if the probe's
+ * ladder concludes a window from a message the write path refuses to
+ * learn, the dry run promises a write the real run never makes
+ * (review R2 P1). Exported so both call sites use the same predicate.
+ */
+export function isThroughputRejection(message: string | undefined | null): boolean {
+  return message != null && THROUGHPUT_REJECTION.test(message);
+}
+
 export function windowFromRefusedSize(message: string | undefined | null, requestTokens: number | undefined): number | null {
   if (requestTokens == null || !Number.isFinite(requestTokens)) return null;
   if (message && THROUGHPUT_REJECTION.test(message)) return null;
@@ -1875,13 +1887,15 @@ export function learnContextWindowFromError(
   err: { message?: string },
   requestTokens?: number,
 ): number | null {
-  // A message that carries BOTH throughput wording and length phrasing
-  // (a 429 body quoting the window) is a throughput rejection, not a
-  // window report: the exact patterns below would otherwise read the
-  // quoted number as a measured window. Refusing to learn is the safe
+  // Throughput wording alone refuses the learn, before any parsing:
+  // a 429/TPM body that quotes a window is a rate limit, not a window
+  // report, and the exact patterns below would otherwise read the
+  // quoted number as a measured window. The tradeoff is explicit: a
+  // genuine length error that happens to mention "TPM" or "rate limit"
+  // is never learned anywhere. Refusing to learn is the safe
   // direction — the row keeps its old (higher) window and the next
   // oversized request is retried, not sized out on a misread.
-  if (err?.message && THROUGHPUT_REJECTION.test(err.message)) return null;
+  if (isThroughputRejection(err?.message)) return null;
   const exact = parseProviderContextWindow(err?.message);
   const window = exact ?? windowFromRefusedSize(err?.message, requestTokens);
   if (window == null) return null;

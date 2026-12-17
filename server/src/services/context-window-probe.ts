@@ -54,6 +54,7 @@ import {
   parseProviderContextWindow,
   windowFromRefusedSize,
   learnContextWindowFromError,
+  isThroughputRejection,
 } from './ratelimit.js';
 import type { ChatCompletionResponse } from '@freellmapi/shared/types.js';
 
@@ -130,10 +131,16 @@ export type ProbeWindowSource = 'error-exact' | 'error-approx';
 
 /** What a failed step says about the window (pure).
  *
- * The non-window gate runs FIRST: a message carrying both throughput
- * wording and length phrasing (a 429 body quoting the window) must
- * never become a measured window, even though the exact patterns
- * would read the quoted number. The 0.9x fallback is different —
+ * The throughput gate runs FIRST and is the SAME predicate the write
+ * path uses (isThroughputRejection, services/ratelimit.ts): a message
+ * carrying throughput wording — "rate limit", "per minute", "TPM", a
+ * bare 429 — must never become a measured window, even when it quotes
+ * one ("Rate limit exceeded: context window limit (24000)"). If this
+ * gate and learn's gate disagreed, the ladder could conclude a window
+ * the real run refuses to write, and the dry run would promise a
+ * write that never happens (review R2 P1). The non-window gate runs
+ * next (quota/credit/auth/not-found/filter wording).
+ * The 0.9x fallback is different —
  * `windowFromRefusedSize` returns a number for ANY non-throughput
  * message, so it would turn "model not found" or "insufficient
  * credits" into a bogus window. The fallback therefore requires
@@ -156,6 +163,7 @@ export function classifyFailedStep(
   refusedTokens: number,
   hadConfirmedStep = false,
 ): { source: ProbeWindowSource; window: number } | null {
+  if (isThroughputRejection(error)) return null;
   if (NON_WINDOW_REJECTION.test(error ?? '')) return null;
   const exact = parseProviderContextWindow(error);
   if (exact != null) return { source: 'error-exact', window: exact };
@@ -165,14 +173,17 @@ export function classifyFailedStep(
   return null;
 }
 
-/** HTTP 429 is the stop-the-platform signal — by status, or by the bare
- * error text when an adapter drops the status (a text "Too Many Requests"
- * with no httpStatus must stop the platform, never reach the 0.9x
- * fallback as a window). */
+/** HTTP 429 is the stop-the-platform signal — by status, by the bare
+ * error text when an adapter drops the status, or by any throughput
+ * wording ("rate limit", "per minute", "TPM"): a TPM/rate-limit
+ * rejection is a rate limit too, and the platform must stop rather
+ * than burn the next rung on it. Uses the same predicate the write
+ * path uses (isThroughputRejection), so the ladder, the classifier
+ * and the learner agree on what counts as throughput. */
 const RATE_LIMIT_TEXT = /too many requests|\b429\b/i;
 
 export function isRateLimitedOutcome(o: { httpStatus?: number; error?: string }): boolean {
-  return o.httpStatus === 429 || RATE_LIMIT_TEXT.test(o.error ?? '');
+  return o.httpStatus === 429 || RATE_LIMIT_TEXT.test(o.error ?? '') || isThroughputRejection(o.error);
 }
 
 /** A timeout says nothing about the window. */
@@ -534,8 +545,16 @@ interface CatalogProbeRow {
  * Probe the requested models in order, one ladder at a time. A failure
  * in one model is recorded and never aborts the run. In a real run each
  * concluded window is written as soon as its ladder finishes; a dry run
- * writes nothing and reports what would be written.
+ * writes nothing and reports what would be written — but a dry run
+ * makes exactly the same chat calls as a real run, so it costs the
+ * same: the estimate is the cost of the dry run itself, not only of
+ * the run it previews. At most PROBE_MAX_MODELS_PER_RUN models per
+ * call (enforced here, not only at the route: a direct service caller
+ * must not bypass it); the worst-case input spend is that cap times
+ * the ladder ceiling (10 × 491,520 ≈ 4.9M tokens at the default cap).
  */
+export const PROBE_MAX_MODELS_PER_RUN = 10;
+
 export async function runContextWindowProbe(opts: {
   dryRun: boolean;
   models: ProbeRequestedModel[];
@@ -551,6 +570,11 @@ export async function runContextWindowProbe(opts: {
   const { dryRun } = opts;
   const maxTokens = opts.maxTokens ?? PROBE_CAP_TOKENS_DEFAULT;
   const force = opts.force ?? false;
+  if (opts.models.length > PROBE_MAX_MODELS_PER_RUN) {
+    throw new Error(
+      `at most ${PROBE_MAX_MODELS_PER_RUN} models per probe run, got ${opts.models.length}`,
+    );
+  }
   if (
     !PROBE_LADDER_TOKENS.some((t) => t <= maxTokens) ||
     !Number.isInteger(maxTokens) ||
@@ -590,19 +614,27 @@ export async function runContextWindowProbe(opts: {
 
   for (const m of requested) {
     const platformKey = m.platform.toLowerCase();
+    // Look the row up first, before any skip: every result echoes the
+    // row's stored (canonical) spelling, including the
+    // platform-rate-limited skip, which the old order reported with
+    // the request's spelling. Catalog rows only (endpoint_scope =
+    // ''): a custom-endpoint copy sharing (platform, model_id) must
+    // not shadow the catalog row the probe is meant to measure.
+    const row = db.prepare(
+      `SELECT id, platform, model_id, context_window, paid_input_per_m, paid_output_per_m FROM models
+       WHERE LOWER(platform) = ? AND LOWER(model_id) = ? AND endpoint_scope = '' AND enabled = 1 ORDER BY id LIMIT 1`,
+    ).get(platformKey, m.modelId.toLowerCase()) as unknown as (CatalogProbeRow & { platform: string; model_id: string }) | undefined;
+    const platform = row?.platform ?? m.platform;
+    const modelId = row?.model_id ?? m.modelId;
     if (rateLimited.has(platformKey)) {
       results.push({
-        platform: m.platform,
-        modelId: m.modelId,
+        platform,
+        modelId,
         status: 'skipped',
         skipReason: 'platform-rate-limited',
       });
       continue;
     }
-    const row = db.prepare(
-      `SELECT id, platform, model_id, context_window, paid_input_per_m, paid_output_per_m FROM models
-       WHERE LOWER(platform) = ? AND LOWER(model_id) = ? AND enabled = 1 ORDER BY id LIMIT 1`,
-    ).get(platformKey, m.modelId.toLowerCase()) as unknown as (CatalogProbeRow & { platform: string; model_id: string }) | undefined;
     if (!row) {
       results.push({
         platform: m.platform,
@@ -613,8 +645,6 @@ export async function runContextWindowProbe(opts: {
       continue;
     }
     // Echo the stored canonical spelling from here on.
-    const platform = row.platform;
-    const modelId = row.model_id;
     const modelDbId = Number(row.id);
     const storedWindow = row.context_window == null ? null : Number(row.context_window);
     // Upstream has no models.kind column (OpenLLM's kind gate, PR #326,
@@ -701,8 +731,14 @@ export async function runContextWindowProbe(opts: {
           { message: ladder.fullErrorText ?? ladder.errorText },
           ladder.refusedSizeTokens,
         );
-        base.written = wrote;
-        if (wrote != null) written++;
+        // Only set `written` when a row actually changed: a null would
+        // serialise as "written": null, which reads as a write that
+        // produced nothing (learn's guard kept the row, e.g. a lower
+        // stored window already holds).
+        if (wrote != null) {
+          base.written = wrote;
+          written++;
+        }
       } else {
         // Control override (force) probed a known row: the ladder ran,
         // but a stored value is never overwritten, whatever it says.

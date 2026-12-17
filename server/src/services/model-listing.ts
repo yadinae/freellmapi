@@ -20,11 +20,13 @@ export function asContextWindowSource(value: unknown): ContextWindowSource | nul
     : null;
 }
 
-/** Provenance rank for a unify-group source tie-break: a live
- * measurement outranks a vendor document, which outranks unknown. */
+/** Provenance rank for a unify-group source tie-break: an exact live
+ * measurement outranks an approximate one, which outranks a vendor
+ * document, which outranks unknown. */
 function sourceRank(source: ContextWindowSource | null): number {
-  if (source === 'error-exact' || source === 'error-approx') return 3;
-  if (source === 'documented') return 2;
+  if (source === 'error-exact') return 3;
+  if (source === 'error-approx') return 2;
+  if (source === 'documented') return 1;
   return 0;
 }
 

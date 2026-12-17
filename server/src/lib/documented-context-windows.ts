@@ -18,16 +18,27 @@
 // Consumers: the catalog sync fills a missing window from this table
 // (and never lets the feed's platform stamp overwrite a documented
 // value); the documented-context-window backfill repairs already-stored
-// rows. An adapter-reported window always wins over the table — the
-// table only fills a gap or corrects a known platform stamp. The sync
-// decides "stamp vs reported" from the FEED value (see
-// isFeedContextWindowStamp): the feed carries the platform stamp when
-// it has no per-model value, so a feed value equal to the stamp (or
-// NULL) is replaced by the documented window, while any other feed
-// value is treated as adapter-reported and kept. A window learned from
-// a provider error (source 'error-exact' / 'error-approx') is never
-// touched by the sync at all — the live measurement outranks both the
-// feed and the document.
+// rows. The precedence rule, in order:
+//  1. a window learned from a provider error (source 'error-exact' /
+//     'error-approx') is a live measurement and is never overwritten
+//     by the sync or any backfill;
+//  2. a stored window that is neither NULL nor a known platform stamp
+//     (isKnownPlatformStamp) may also be a live measurement — source
+//     NULL predates provenance tracking, so the value is the only
+//     evidence — and is likewise never overwritten. This is the
+//     OpenLLM backfill's own rule ("a row already holding any other
+//     value is never overwritten — the documented value corrects a
+//     missing/wrong value, it does not outrank a live measurement");
+//  3. only a gap (NULL) or a known platform stamp is repaired from
+//     the documented table, and only when the feed carries no
+//     per-model information either (feed NULL or the platform stamp);
+//     any other feed value is adapter-reported and wins over the
+//     table.
+// A row frozen by rule 2 stays frozen until an operator repairs it by
+// hand: that is the price of never destroying a measurement without an
+// audit trail. An oversized stored value self-heals downward through
+// error learning when the endpoint rejects; an undersized one does
+// not heal upward (learn never raises a window).
 //
 // Origin: OpenLLM worker/src/lib/model-capabilities.ts
 // (DOCUMENTED_CONTEXT_WINDOWS), copied verbatim 2026-12-17; keep the
@@ -41,6 +52,17 @@
 // the NIM H20 profile caps context at 131065 — the table records the
 // vendor-documented window; a too-large value is corrected live by
 // error learning when the endpoint rejects an oversized prompt.
+// Review 2026-12-17 (R2): google has NO stamp in the map below. The
+// R1 backfill header listed "google's 32768" as a known stamp, but
+// that was wrong: 32768 is a generic value carried by 9 platforms in
+// the live DB (aion, airforce, cloudflare, google, mistral, nvidia,
+// ovh, sealion, waterfall), and OpenLLM's google rows were NULL, not
+// 32768. The two google gemma rows stored at 32768 are therefore NOT
+// repaired by the backfill — 32768 may be what Google's API actually
+// serves for gemma-4 (the weights support 256K; the served limit may
+// be lower), and "repairing" a real served window would cause
+// oversized requests to fail. They stay 32768 until an operator
+// verifies the served limit.
 
 export interface DocumentedContextWindow {
   platform: string;
@@ -200,21 +222,32 @@ export function documentedContextWindowSource(platform: string, modelId: string)
 /**
  * Platform-default context windows the signed catalog feed stamps onto
  * rows when it has no per-model value (not a measurement — the feed
- * carries the same number for every model on the platform). The sync
- * treats a feed value equal to its platform's stamp (or NULL) as "no
- * per-model information" and lets the documented table override it;
- * any other feed value is treated as adapter-reported and wins over
- * the table. google is absent: its feed rows carry NULL, which the
- * NULL branch already covers. Keep in step with the backfill header's
- * list of known stamps.
+ * carries the same number for every model on the platform). This set is
+ * the single "known stamp" authority for both sides of the sync:
+ *  - feed side: a feed value equal to its platform's stamp (or NULL)
+ *    carries no per-model information, so the documented table may
+ *    override it; any other feed value is adapter-reported and wins.
+ *  - stored side: a stored value equal to its platform's stamp (or
+ *    NULL) is certainly not a measurement, so the documented backfill
+ *    and the sync may repair it; any other stored value may be a live
+ *    measurement and is never overwritten.
+ * Only values with positive evidence of being a platform default
+ * belong here: nvidia 8192 (the generic builder stamped the platform
+ * default), cloudflare 131072 (false for 7 of 9 enabled rows), and
+ * anthropic 200000 (right for 2 of 12). google is absent on purpose:
+ * its feed rows carry NULL, and 32768 — sometimes claimed as its
+ * stamp — is a generic value across 9 platforms, not a google
+ * default (see the header note). 1000000, 262144 and 32768 are likewise
+ * NOT stamps: they are common real windows and rounded feed values,
+ * so rows holding them are left alone even when the table disagrees.
  */
-export const PLATFORM_CONTEXT_WINDOW_STAMPS: Readonly<Record<string, number>> = {
-  nvidia: 8192,
-  cloudflare: 131072,
-  anthropic: 200000,
+export const PLATFORM_CONTEXT_WINDOW_STAMPS: Readonly<Record<string, ReadonlySet<number>>> = {
+  nvidia: new Set([8192]),
+  cloudflare: new Set([131072]),
+  anthropic: new Set([200000]),
 };
 
-/** True when the feed's window for this platform is its platform stamp. */
-export function isFeedContextWindowStamp(platform: string, window: number): boolean {
-  return PLATFORM_CONTEXT_WINDOW_STAMPS[platform.trim().toLowerCase()] === window;
+/** True when this window is a known platform-default stamp for this platform. */
+export function isKnownPlatformStamp(platform: string, window: number): boolean {
+  return PLATFORM_CONTEXT_WINDOW_STAMPS[platform.trim().toLowerCase()]?.has(window) ?? false;
 }

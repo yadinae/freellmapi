@@ -172,4 +172,12 @@ describe('learnContextWindowFromError with the refused request size (#1717)', ()
     expect(windowOf(id)).toBe(1_048_576);
     expect(sourceOf(id)).toBeNull();
   });
+
+  it('never reads an exact window out of a "rate limit" error that quotes one (review R2 P1)', () => {
+    const id = insertModel(1_048_576);
+    const quoted = { message: 'Rate limit exceeded: context window limit (24000)' };
+    expect(learnContextWindowFromError(id, quoted, 500_000)).toBeNull();
+    expect(windowOf(id)).toBe(1_048_576);
+    expect(sourceOf(id)).toBeNull();
+  });
 });

@@ -22,7 +22,7 @@ import { customModelSeed } from '../services/custom-model-seed.js';
 import { routePinnedModel, diagnosePinnedModelUnavailable, failureAttributionFor } from '../services/router.js';
 import { runDocumentedContextWindowBackfill } from '../services/documented-context-window-backfill.js';
 import { runContextWindowSourceBackfill } from '../services/context-window-source-backfill.js';
-import { runContextWindowProbe, PROBE_CAP_TOKENS_DEFAULT } from '../services/context-window-probe.js';
+import { runContextWindowProbe, PROBE_CAP_TOKENS_DEFAULT, PROBE_MAX_MODELS_PER_RUN } from '../services/context-window-probe.js';
 import { logRequest } from '../lib/request-log.js';
 import { proxyFetch, withKeyProxy, withModelEgress } from '../lib/proxy.js';
 import { resolveModelEgressInput, setModelEgress } from '../services/model-egress.js';
@@ -618,7 +618,7 @@ const probeBodySchema = z.object({
   models: z.array(z.object({
     platform: z.string().min(1).max(50),
     modelId: z.string().min(1).max(200),
-  }).strict()).min(1).max(10),
+  }).strict()).min(1).max(PROBE_MAX_MODELS_PER_RUN),
   // min 32768: below the first ladder rung the service throws; a 400
   // here is the honest answer, not a 500 from the service.
   maxTokens: z.number().int().min(32768).max(PROBE_CAP_TOKENS_DEFAULT).optional(),
