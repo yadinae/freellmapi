@@ -65,6 +65,7 @@ import * as playgroundAttachments from '../migrations/20261211_000001_playground
 import * as tombstoneCatalogAck from '../migrations/20261216_000001_tombstone_catalog_ack.js';
 import * as contextWindowSource from '../migrations/20261217_000001_context_window_source.js';
 import * as qualityBench from '../migrations/20261217_000002_quality_bench.js';
+import * as discoveredLastSeen from '../migrations/20261217_000003_discovered_last_seen.js';
 
 export interface MigrationModule {
   up(db: Db): void;
@@ -141,6 +142,7 @@ export const PLAYGROUND_ATTACHMENTS_FILENAME = '20261211_000001_playground_attac
 export const TOMBSTONE_CATALOG_ACK_FILENAME = '20261216_000001_tombstone_catalog_ack.ts';
 export const CONTEXT_WINDOW_SOURCE_FILENAME = '20261217_000001_context_window_source.ts';
 export const QUALITY_BENCH_FILENAME = '20261217_000002_quality_bench.ts';
+export const DISCOVERED_LAST_SEEN_FILENAME = '20261217_000003_discovered_last_seen.ts';
 
 export const DEFAULT_MIGRATIONS: readonly DefaultMigration[] = [
   { filename: LEGACY_BASELINE_FILENAME, module: legacyBaseline },
@@ -209,4 +211,5 @@ export const DEFAULT_MIGRATIONS: readonly DefaultMigration[] = [
   { filename: TOMBSTONE_CATALOG_ACK_FILENAME, module: tombstoneCatalogAck },
   { filename: CONTEXT_WINDOW_SOURCE_FILENAME, module: contextWindowSource },
   { filename: QUALITY_BENCH_FILENAME, module: qualityBench },
+  { filename: DISCOVERED_LAST_SEEN_FILENAME, module: discoveredLastSeen },
 ];

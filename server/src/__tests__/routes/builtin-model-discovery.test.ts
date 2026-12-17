@@ -126,6 +126,20 @@ describe('built-in provider model discovery routes (#1348)', () => {
     expect(list.body.find((m: any) => m.platform === 'longcat')).toMatchObject({ source: 'discovered' });
   });
 
+  it('reports router ids instead of registering them (Phase 6 review P2-6)', async () => {
+    const key = await addKey(app, 'longcat');
+    const { status, body } = await post(app, REGISTER, {
+      keyId: key.id,
+      models: ['LongCat-Flash-Chat', 'openrouter/auto', 'nvidia/nemotron-3.5-decision-8b'],
+    });
+    expect(status).toBe(200);
+    expect(body).toMatchObject({
+      platform: 'longcat', created: 1, registered: ['LongCat-Flash-Chat'],
+      skippedRouter: ['openrouter/auto', 'nvidia/nemotron-3.5-decision-8b'],
+    });
+    expect(modelRows('longcat')).toEqual([{ model_id: 'LongCat-Flash-Chat', source: 'discovered' }]);
+  });
+
   it('refuses registration for ineligible and custom keys', async () => {
     const groq = await addKey(app, 'groq');
     expect((await post(app, REGISTER, { keyId: groq.id, models: ['x'] })).status).toBe(400);
@@ -159,5 +173,46 @@ describe('built-in provider model discovery routes (#1348)', () => {
     const key = await addKey(app, 'routeway');
     expect(key.notice).toMatch(/catalog/);
     expect(key.notice).not.toMatch(/being fetched/);
+  });
+
+  // POST /api/models/builtin-discovery (Phase 6 review P2-3): the manual
+  // trigger for the automatic pass — dry-run by default, 400 for a platform
+  // that can never be discovered, 409 while a pass is in flight.
+  const BUILTIN_DISCOVERY = '/api/models/builtin-discovery';
+
+  it('POST /builtin-discovery dry-runs by default for an eligible platform', async () => {
+    await addKey(app, 'siliconflow', 'sk-silicon');
+    const mock = stubProvider(['deepseek-ai/DeepSeek-V3']);
+    const { status, body } = await post(app, BUILTIN_DISCOVERY, { platform: 'siliconflow' });
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ dryRun: true, platforms: 1, added: 1 });
+    expect(body.preview?.[0]?.wouldAdd).toEqual(['deepseek-ai/DeepSeek-V3']);
+    expect(modelRows('siliconflow')).toEqual([]);
+    expect(mock).toHaveBeenCalledTimes(1);
+  });
+
+  it('POST /builtin-discovery refuses an ineligible platform without fetching', async () => {
+    await addKey(app, 'radeon');
+    const mock = stubProvider(['x']);
+    const { status, body } = await post(app, BUILTIN_DISCOVERY, { platform: 'radeon' });
+    expect(status).toBe(400);
+    expect(body.error.message).toMatch(/come from the catalog/);
+    expect(mock).not.toHaveBeenCalled();
+  });
+
+  it('POST /builtin-discovery returns 409 while a pass is in flight', async () => {
+    await addKey(app, 'siliconflow', 'sk-silicon');
+    let release!: (res: Response) => void;
+    const gate = new Promise<Response>(resolve => { release = resolve; });
+    globalThis.fetch = vi.fn(() => gate) as any;
+    const first = post(app, BUILTIN_DISCOVERY, { platform: 'siliconflow', dryRun: false });
+    await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+    const second = await post(app, BUILTIN_DISCOVERY, { platform: 'siliconflow', dryRun: false });
+    expect(second.status).toBe(409);
+    release(new Response(JSON.stringify({ object: 'list', data: [{ id: 'deepseek-ai/DeepSeek-V3' }] }),
+      { status: 200, headers: { 'content-type': 'application/json' } }));
+    const done = await first;
+    expect(done.status).toBe(200);
+    expect(done.body.added).toBe(1);
   });
 });

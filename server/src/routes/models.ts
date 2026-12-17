@@ -23,7 +23,7 @@ import { routePinnedModel, diagnosePinnedModelUnavailable, failureAttributionFor
 import { runDocumentedContextWindowBackfill } from '../services/documented-context-window-backfill.js';
 import { runContextWindowSourceBackfill } from '../services/context-window-source-backfill.js';
 import { runContextWindowProbe, PROBE_CAP_TOKENS_DEFAULT, PROBE_MAX_MODELS_PER_RUN } from '../services/context-window-probe.js';
-import { runBuiltinModelDiscovery } from '../services/builtin-model-discovery.js';
+import { runBuiltinModelDiscoveryExclusive, builtinDiscoveryEligibility, ineligibleMessage } from '../services/builtin-model-discovery.js';
 import { logRequest } from '../lib/request-log.js';
 import { proxyFetch, withKeyProxy, withModelEgress } from '../lib/proxy.js';
 import { resolveModelEgressInput, setModelEgress } from '../services/model-egress.js';
@@ -666,7 +666,26 @@ modelsRouter.post('/builtin-discovery', async (req: Request, res: Response) => {
   }
   try {
     const dryRun = parsed.data.dryRun ?? true;
-    res.json(await runBuiltinModelDiscovery(getDb(), parsed.data.platform, { dryRun, explicit: !dryRun }));
+    const platform = parsed.data.platform;
+    if (platform) {
+      // A named platform that can never be discovered is a client error, not
+      // an empty pass (Phase 6 review P2-3). 'disabled' (mode off) is not a
+      // platform verdict: a dry-run preview still fetches in off mode, and a
+      // real run is an explicit operator trigger that bypasses the mode gate.
+      const eligibility = builtinDiscoveryEligibility(getDb(), platform);
+      if (!eligibility.eligible && eligibility.reason !== 'disabled') {
+        res.status(400).json({ error: { message: ineligibleMessage(platform, eligibility.reason) } });
+        return;
+      }
+    }
+    // One pass at a time: a second concurrent POST gets a 409 instead of
+    // double-fetching upstream lists and double-probing Cloudflare (P2-3).
+    const run = runBuiltinModelDiscoveryExclusive(getDb(), platform, { dryRun, explicit: !dryRun });
+    if (!run) {
+      res.status(409).json({ error: { message: 'A model discovery pass is already running; try again when it finishes.' } });
+      return;
+    }
+    res.json(await run);
   } catch (e) {
     res.status(500).json({ error: { message: e instanceof Error ? e.message : String(e) } });
   }

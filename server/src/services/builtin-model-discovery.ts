@@ -11,6 +11,7 @@ import { withKeyProxy } from '../lib/proxy.js';
 import { discoverProviderModels, parseModelCatalog, readCappedBody, ModelDiscoveryError, type DiscoveredModel } from './model-discovery.js';
 import { appliedCatalogPlatforms, BUILTIN_DISCOVERY_SUPPLEMENT_PLATFORMS, DISCOVERED_MODEL_SOURCE } from './catalog-sync.js';
 import { CloudflareProvider } from '../providers/cloudflare.js';
+import { CloudflareNeuronCapError } from './cloudflare-neurons.js';
 import { isAbortLikeError } from '../lib/error-classify.js';
 import { clearCatalogModelTombstone, isCatalogModelTombstoned } from './model-state.js';
 import { customModelSeed } from './custom-model-seed.js';
@@ -70,10 +71,13 @@ export { BUILTIN_DISCOVERY_SUPPLEMENT_PLATFORMS } from './catalog-sync.js';
 /** `BUILTIN_MODEL_DISCOVERY`: 'manual' (default) keeps only the dashboard's
  *  Fetch models action, so nothing is registered without the operator picking
  *  it; 'auto' also discovers on key save, after a healthy check and on the
- *  custom-model sync cadence; 'off' disables both. Manual is the default
- *  because these providers bill funded accounts (SiliconFlow, LongCat) and
- *  label paid models inconsistently, so an automatic pass could route traffic
- *  to models that cost money. */
+ *  custom-model sync cadence; 'off' disables registration — a dry-run
+ *  preview still fetches the live lists in off mode (it only previews), and
+ *  an explicit operator trigger still registers, because both are operator
+ *  oversight, not unattended registration (Phase 6 review P2-4). Manual is
+ *  the default because these providers bill funded accounts (SiliconFlow,
+ *  LongCat) and label paid models inconsistently, so an automatic pass could
+ *  route traffic to models that cost money. */
 export type BuiltinDiscoveryMode = 'auto' | 'manual' | 'off';
 
 export function builtinDiscoveryMode(): BuiltinDiscoveryMode {
@@ -163,14 +167,21 @@ interface KeyRow {
 }
 
 /** Fetch the platform's /models with one of its keys, through that key's own
- *  proxy (#590), exactly as the health check reaches it. */
+ *  proxy (#590), exactly as the health check reaches it. Quota observations
+ *  from the fetch are attributed to the key; a dry-run passes
+ *  `recordQuotaObservations: false` so the preview cannot steer routing
+ *  (Phase 6 review P1-3). */
 export async function discoverBuiltinModels(
   provider: OpenAICompatProvider,
   key: KeyRow,
   apiKeyOverride?: string,
+  options: { recordQuotaObservations?: boolean } = {},
 ): Promise<DiscoveredModel[]> {
   const apiKey = apiKeyOverride?.trim() || decrypt(key.encrypted_key, key.iv, key.auth_tag);
-  return withKeyProxy(decryptProxyUrl(key), () => discoverProviderModels(provider, apiKey, provider.modelsUrl.replace(/\/models\/?$/, '')));
+  return withKeyProxy(decryptProxyUrl(key), () => discoverProviderModels(
+    provider, apiKey, provider.modelsUrl.replace(/\/models\/?$/, ''),
+    { quotaContext: { platform: provider.platform, keyId: key.id }, recordQuotaObservations: options.recordQuotaObservations },
+  ));
 }
 
 /** Workers AI model search endpoint timeout (Phase 6). */
@@ -198,7 +209,7 @@ export async function discoverCloudflareModels(
   }
   const accountId = plain.slice(0, sep);
   const token = plain.slice(sep + 1);
-  const url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/models/search`;
+  const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/models/search`;
   let res: Response;
   try {
     res = await withKeyProxy(decryptProxyUrl(key), () =>
@@ -223,14 +234,32 @@ export async function discoverCloudflareModels(
   } catch {
     throw new ModelDiscoveryError(502, 'Cloudflare model search did not return JSON.');
   }
-  const result = (payload as { success?: unknown; result?: unknown } | null)?.result;
+  // An error payload still parses as JSON: check `success` before trusting
+  // `result` (Phase 6 review P2-7).
+  const envelope = payload as { success?: unknown; result?: unknown; result_info?: { total_pages?: unknown } } | null;
+  if (envelope?.success === false) {
+    throw new ModelDiscoveryError(502, 'Cloudflare model search reported failure.');
+  }
+  const result = envelope?.result;
   if (!Array.isArray(result)) {
     throw new ModelDiscoveryError(502, 'Cloudflare model search did not return a model list in a format this gateway understands.');
   }
+  // Single-page read: the search endpoint returns the whole list today. If it
+  // ever pages, say so loudly instead of silently truncating the supplement.
+  const totalPages = envelope?.result_info?.total_pages;
+  if (typeof totalPages === 'number' && totalPages > 1) {
+    console.warn(`[builtin-model-discovery] Cloudflare model search reports ${totalPages} pages; only the first page was read, the list may be truncated.`);
+  }
+  // `task` may be an object (`{ name }`) or a bare string, and its case is
+  // not contractual — normalize both (Phase 6 review P2-7).
   const names = result
-    .filter((entry): entry is { name: string; task?: { name?: string } } =>
-      typeof (entry as { name?: unknown })?.name === 'string'
-      && (entry as { task?: { name?: unknown } }).task?.name === 'Text Generation')
+    .filter((entry): entry is { name: string } => {
+      const record = entry as { name?: unknown; task?: unknown } | null;
+      if (typeof record?.name !== 'string') return false;
+      const task = record.task;
+      const taskName = typeof task === 'string' ? task : (task as { name?: unknown } | null)?.name;
+      return typeof taskName === 'string' && taskName.toLowerCase() === 'text generation';
+    })
     .map(entry => entry.name);
   return parseModelCatalog(names);
 }
@@ -239,20 +268,46 @@ export async function discoverCloudflareModels(
  * Liveness probe for one Cloudflare candidate (Phase 6): the search endpoint
  * lists every Workers AI model, not what this account can call, so a fresh
  * candidate is only registered after one minimal chat round-trip answers.
- * Success is "answered without throwing with at least one choice" — content
- * is not judged, so a reasoning model's empty first reply still counts, and
- * the probe never writes a `requests` row (the provider call alone does not
- * log; the neuron meter settles like any other call).
+ * Success is "answered with text, or hit the output cap" — content is what
+ * proves the model serves chat: an empty reply with a non-`length` finish
+ * reason (empty completion, content filter) fails the probe (Phase 6 review
+ * P2-5), while `length` means it produced output up to the cap. The probe
+ * never writes a `requests` row (the provider call alone does not log); its
+ * neuron usage is metered like any other call and attributed to the key.
  */
-async function probeCloudflareModel(apiKey: string, modelId: string): Promise<void> {
+async function probeCloudflareModel(apiKey: string, modelId: string, keyId?: number): Promise<void> {
   const provider = new CloudflareProvider();
   const res = await provider.chatCompletion(
     apiKey,
     [{ role: 'user', content: 'ping' }],
     modelId,
     { max_tokens: 64, timeoutMs: 30_000 },
+    keyId !== undefined ? { platform: 'cloudflare', keyId } : undefined,
   );
   if (!res.choices || res.choices.length === 0) throw new Error('no choices returned');
+  const first = res.choices[0]!;
+  const content = (first.message as { content?: unknown } | undefined)?.content;
+  if ((typeof content !== 'string' || content.trim().length === 0) && first.finish_reason !== 'length') {
+    throw new Error('probe returned no text');
+  }
+}
+
+/** Max Cloudflare liveness probes per pass, and the overall probe budget
+ *  (Phase 6 review P1-5). Each probe is a real billed call with a 30s
+ *  timeout, and the search endpoint can list hundreds of models — an
+ *  unbounded sequential loop stalls the pass for hours and, near the neuron
+ *  cap, benches the account until midnight UTC. Candidates past the cap or
+ *  the budget stay unregistered this pass and are retried by the next one. */
+export const CLOUDFLARE_PROBE_MAX_PER_PASS = 20;
+export const CLOUDFLARE_PROBE_BUDGET_MS = 120_000;
+
+/** Probe failures that mean "stop probing": the key cannot call (401/403),
+ *  the account is rate-limited (429), or the daily neuron cap is spent —
+ *  every further probe would fail the same way and burn the pass budget. */
+function isProbeAbortError(err: unknown): boolean {
+  if (err instanceof CloudflareNeuronCapError) return true;
+  const status = (err as { status?: unknown } | null)?.status;
+  return status === 401 || status === 403 || status === 429;
 }
 
 /** Discovered model ids already present on this platform, in any provenance. */
@@ -298,10 +353,10 @@ export function registerDiscoveredModels(
       INSERT INTO models
         (platform, model_id, display_name, intelligence_rank, speed_rank, size_label,
          rpm_limit, rpd_limit, tpm_limit, tpd_limit, monthly_token_budget, context_window, enabled, key_id,
-         supports_tools, supports_vision, source, endpoint_scope)
+         supports_tools, supports_vision, source, endpoint_scope, last_seen_at)
       VALUES (@platform, @modelId, @modelId, @intelligenceRank, @speedRank, @sizeLabel,
          NULL, NULL, NULL, NULL, '', @contextWindow, 1, NULL,
-         1, @vision, @source, '')
+         1, @vision, @source, '', datetime('now'))
       ON CONFLICT(platform, model_id, endpoint_scope) DO NOTHING
     `);
     const selectId = db.prepare("SELECT id FROM models WHERE platform = ? AND model_id = ? AND endpoint_scope = ''");
@@ -390,18 +445,27 @@ export interface BuiltinDiscoveryPreview {
   routerSkipped: number;
   /** Cloudflare candidates awaiting a liveness probe (dry-run probes nothing). */
   probePending: number;
+  /** Discovered rows a real pass would delete as stale (unseen upstream for
+   *  14 days) — dry-run only, nothing is deleted by the preview. */
+  wouldPrune: string[];
 }
 
 export interface BuiltinDiscoveryResult {
   platforms: number;
+  /** Rows registered by this pass. In a dry-run, the number that WOULD be
+   *  added (see preview[].wouldAdd) — a preview writes nothing. */
   added: number;
   skipped: number;
   tombstoned: number;
   nonChatSkipped: number;
   paidSkipped: number;
   routerSkipped: number;
-  /** Cloudflare candidates whose liveness probe failed (real runs only). */
+  /** Cloudflare candidates whose liveness probe failed (real runs only),
+   *  including candidates left unprobed when the probe cap, budget or an
+   *  abort cut the loop short — they stay unregistered this pass. */
   probeSkipped: number;
+  /** Discovered rows deleted as stale (unseen upstream for 14 days). */
+  prunedStale: number;
   failures: Array<{ platform: string; error: string }>;
   /** True when this result is a preview: nothing was written, nothing probed. */
   dryRun?: boolean;
@@ -430,6 +494,63 @@ function usableKeys(db: Db, platform: string): KeyRow[] {
   `).all(platform) as KeyRow[];
 }
 
+/** Days a discovered row may go unseen upstream before the next successful
+ *  discovery pass deletes it (Phase 6 review P1-4). The catalog-sync
+ *  retirement exemption makes supplement rows immortal without this: Kilo's
+ *  directory churns hard (55 of OpenLLM's 74 kilo rows were gone from the
+ *  live list after ~3.5 weeks), so an unseen row is dead weight in the
+ *  chain, not a keepsake. A row is only pruned after a SUCCESSFUL fetch for
+ *  its platform — a failed fetch never deletes — and only when its
+ *  last_seen_at is older than this; rows that predate last_seen_at tracking
+ *  (NULL) are never pruned. A pruned row is deleted outright (no tombstone),
+ *  so it re-registers fresh if the upstream lists it again. */
+export const DISCOVERED_STALE_AFTER_DAYS = 14;
+
+function staleCutoffSqlite(): string {
+  return new Date(Date.now() - DISCOVERED_STALE_AFTER_DAYS * 24 * 60 * 60 * 1000)
+    .toISOString().replace('T', ' ').slice(0, 19);
+}
+
+/** Discovered rows on `platform` the upstream has not listed for
+ *  DISCOVERED_STALE_AFTER_DAYS, excluding `exclude` (the ids this pass just
+ *  fetched — the real pass touches those first, the dry-run preview has not). */
+function staleDiscoveredModelIds(db: Db, platform: string, exclude: Set<string>): string[] {
+  const rows = db.prepare(`
+    SELECT model_id FROM models
+     WHERE platform = ? AND source = ?
+       AND last_seen_at IS NOT NULL
+       AND last_seen_at < ?
+  `).all(platform, DISCOVERED_MODEL_SOURCE, staleCutoffSqlite()) as { model_id: string }[];
+  return rows.map(r => r.model_id).filter(id => !exclude.has(id));
+}
+
+/** Mark the ids this pass just fetched as seen now, so the prune below only
+ *  ever removes rows the upstream genuinely stopped listing. */
+function touchSeenDiscoveredModels(db: Db, platform: string, ids: string[]): void {
+  if (ids.length === 0) return;
+  const placeholders = ids.map(() => '?').join(',');
+  db.prepare(`UPDATE models SET last_seen_at = datetime('now')
+               WHERE platform = ? AND source = ? AND model_id IN (${placeholders})`)
+    .run(platform, DISCOVERED_MODEL_SOURCE, ...ids);
+}
+
+/** Delete stale discovered rows (and their chain entries) for `platform`.
+ *  Mirrors the catalog prune's deleteFb + deleteModel pair. */
+function pruneStaleDiscoveredModels(db: Db, platform: string): string[] {
+  const stale = staleDiscoveredModelIds(db, platform, new Set());
+  if (stale.length === 0) return [];
+  const ids = db.prepare(`
+    SELECT id, model_id FROM models WHERE platform = ? AND source = ? AND model_id IN (${stale.map(() => '?').join(',')})
+  `).all(platform, DISCOVERED_MODEL_SOURCE, ...stale) as { id: number; model_id: string }[];
+  const deleteFb = db.prepare('DELETE FROM fallback_config WHERE model_db_id = ?');
+  const deleteModel = db.prepare('DELETE FROM models WHERE id = ?');
+  for (const row of ids) {
+    deleteFb.run(row.id);
+    deleteModel.run(row.id);
+  }
+  return ids.map(r => r.model_id);
+}
+
 /**
  * One automatic discovery pass over every eligible platform that has a usable
  * key (or just `only`, when given). ADD-ONLY, like the custom-model sync: a
@@ -446,11 +567,13 @@ export async function runBuiltinModelDiscovery(
   const dryRun = options.dryRun ?? false;
   const result: BuiltinDiscoveryResult = {
     platforms: 0, added: 0, skipped: 0, tombstoned: 0, nonChatSkipped: 0, paidSkipped: 0,
-    routerSkipped: 0, probeSkipped: 0, failures: [], dryRun,
+    routerSkipped: 0, probeSkipped: 0, prunedStale: 0, failures: [], dryRun,
     ...(dryRun ? { preview: [] as BuiltinDiscoveryPreview[] } : {}),
   };
   // The auto gate guards the unattended scheduled pass. A dry-run only reads,
   // and an explicit trigger is operator oversight — neither needs it.
+  // 'off' disables registration, not preview fetches (P2-4): a dry-run in
+  // off mode still fetches the live lists, it just cannot register anything.
   if (builtinDiscoveryMode() !== 'auto' && !dryRun && !options.explicit) return result;
 
   const platforms = only ? [only] : [...BUILTIN_DISCOVERY_PLATFORMS, ...BUILTIN_DISCOVERY_SUPPLEMENT_PLATFORMS];
@@ -461,9 +584,13 @@ export async function runBuiltinModelDiscovery(
     if (keys.length === 0) continue;
     result.platforms += 1;
     try {
+      // A dry-run preview fetches the live list but records no quota
+      // observations from it (P1-3): the preview must not steer routing.
       const discovered = eligibility.strategy === 'cloudflare'
         ? await discoverCloudflareModels(keys[0]!)
-        : await discoverBuiltinModels(eligibility.provider!, keys[0]!);
+        : await discoverBuiltinModels(eligibility.provider!, keys[0]!, undefined, {
+          recordQuotaObservations: dryRun ? false : undefined,
+        });
       // Re-check after the network round-trip: a catalog sync may have landed
       // in between, and the catalog always wins.
       if (!isBuiltinDiscoveryEligible(db, platform)) continue;
@@ -477,6 +604,7 @@ export async function runBuiltinModelDiscovery(
         .filter(m => !registeredIds.has(m.id) && isCatalogModelTombstoned(db, 'chat', platform, m.id))
         .map(m => m.id);
       const fresh = accepted.filter(m => !registeredIds.has(m.id) && !tombstoned.includes(m.id));
+      const fetchedIds = new Set(discovered.map(m => m.id));
       if (dryRun) {
         result.preview!.push({
           platform,
@@ -487,24 +615,55 @@ export async function runBuiltinModelDiscovery(
           paidSkipped: paid,
           routerSkipped: router,
           probePending: eligibility.strategy === 'cloudflare' ? fresh.length : 0,
+          wouldPrune: staleDiscoveredModelIds(db, platform, fetchedIds),
         });
         result.added += fresh.length;
         result.skipped += existing.length;
         result.tombstoned += tombstoned.length;
         continue;
       }
+      // Real run only: mark what the upstream still lists, then drop
+      // supplement rows it has not listed for 14 days (P1-4). The fetch
+      // succeeded, so an absence is evidence, not a network error.
+      touchSeenDiscoveredModels(db, platform, [...fetchedIds]);
+      const pruned = pruneStaleDiscoveredModels(db, platform);
+      result.prunedStale += pruned.length;
+      if (pruned.length > 0) {
+        console.log(`[builtin-model-discovery] ${platform}: pruned ${pruned.length} stale discovered model(s): ${pruned.join(', ')}`);
+      }
       let entries: DiscoveredEntry[] = fresh.map(m => ({ modelId: m.id, contextWindow: m.contextWindow, vision: m.vision }));
       if (eligibility.strategy === 'cloudflare') {
         const apiKey = decrypt(keys[0]!.encrypted_key, keys[0]!.iv, keys[0]!.auth_tag);
+        const keyId = keys[0]!.id;
         const live: DiscoveredEntry[] = [];
-        for (const entry of entries) {
+        let probeFailures = 0;
+        let abortReason: string | null = null;
+        const probeDeadline = Date.now() + CLOUDFLARE_PROBE_BUDGET_MS;
+        const toProbe = entries.slice(0, CLOUDFLARE_PROBE_MAX_PER_PASS);
+        for (const entry of toProbe) {
+          if (abortReason === null && Date.now() >= probeDeadline) {
+            abortReason = 'probe budget exhausted';
+          }
+          if (abortReason !== null) break;
           try {
-            await probeCloudflareModel(apiKey, entry.modelId);
+            await probeCloudflareModel(apiKey, entry.modelId, keyId);
             live.push(entry);
           } catch (err: any) {
-            result.probeSkipped += 1;
+            probeFailures += 1;
             console.warn(`[builtin-model-discovery] ${platform}: probe failed for ${entry.modelId}: ${err?.message ?? err}`);
+            if (isProbeAbortError(err)) {
+              // The key cannot call, is rate-limited, or the neuron cap is
+              // spent: every further probe would fail the same way (P1-5).
+              abortReason = `probe aborted (${err?.message ?? err})`;
+            }
           }
+        }
+        // Candidates past the cap, the budget, or an abort were never probed:
+        // they stay unregistered this pass and the next pass retries them.
+        const unprobed = entries.length - live.length - probeFailures;
+        result.probeSkipped += probeFailures + Math.max(0, unprobed);
+        if (unprobed > 0) {
+          console.warn(`[builtin-model-discovery] ${platform}: ${unprobed} candidate(s) left unprobed (${abortReason ?? `probe cap ${CLOUDFLARE_PROBE_MAX_PER_PASS} reached`})`);
         }
         entries = live;
       }
@@ -551,10 +710,28 @@ export function triggerBuiltinModelDiscovery(
   const run = runBuiltinModelDiscovery(db, platform)
     .catch((err: unknown): BuiltinDiscoveryResult => {
       console.error(`[builtin-model-discovery] ${platform}: ${(err as Error)?.message ?? err}`);
-      return { platforms: 0, added: 0, skipped: 0, tombstoned: 0, nonChatSkipped: 0, paidSkipped: 0, routerSkipped: 0, probeSkipped: 0, failures: [] };
+      return { platforms: 0, added: 0, skipped: 0, tombstoned: 0, nonChatSkipped: 0, paidSkipped: 0, routerSkipped: 0, probeSkipped: 0, prunedStale: 0, failures: [] };
     })
     .finally(() => inFlight.delete(platform));
   inFlight.set(platform, run);
+  return run;
+}
+
+/** One discovery pass, guarded against concurrent runs (Phase 6 review
+ *  P2-3): two overlapping passes would double-fetch upstream lists and
+ *  double-probe Cloudflare candidates. Returns null when a pass for the
+ *  same scope is already in flight — the caller turns that into a 409.
+ *  The scheduled pass uses this too, so a manual trigger never overlaps it. */
+export function runBuiltinModelDiscoveryExclusive(
+  db: Db,
+  only?: string,
+  options: BuiltinDiscoveryRunOptions = {},
+): Promise<BuiltinDiscoveryResult> | null {
+  const key = only ?? '*';
+  if (inFlight.has(key)) return null;
+  const run = runBuiltinModelDiscovery(db, only, options)
+    .finally(() => inFlight.delete(key));
+  inFlight.set(key, run);
   return run;
 }
 
@@ -569,5 +746,5 @@ export function resetBuiltinDiscoveryThrottle(): void {
 export function startBuiltinModelDiscovery(db: Db, scheduler: Scheduler): (() => void) | null {
   const intervalMs = customModelSyncIntervalMs();
   if (intervalMs <= 0 || builtinDiscoveryMode() !== 'auto') return null;
-  return scheduler.every(intervalMs, () => { void runBuiltinModelDiscovery(db); }, { name: 'builtin-model-discovery' });
+  return scheduler.every(intervalMs, () => { void runBuiltinModelDiscoveryExclusive(db); }, { name: 'builtin-model-discovery' });
 }

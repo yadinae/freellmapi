@@ -22,7 +22,7 @@ import { resolveCustomEndpointKey, customEndpointKeyIds, siblingEndpointKeyId, e
 import { registerCustomModels, registerCustomChatModels } from '../services/custom-model-register.js';
 import { registerCustomMediaModel } from '../services/custom-media-register.js';
 import { isSearchPlatform } from '../lib/search-platforms.js';
-import { discoverEndpointModels, probeEndpointModel, classifyModelId, ModelDiscoveryError, type DiscoveredModelKind } from '../services/model-discovery.js';
+import { discoverEndpointModels, probeEndpointModel, classifyModelId, isRouterModelId, ModelDiscoveryError, type DiscoveredModelKind } from '../services/model-discovery.js';
 import { probeEmbeddingDimensions, registerCustomEmbeddingModel } from '../services/embeddings.js';
 import { endpointScopeForBaseUrl, normalizeBaseUrl } from '../lib/endpoint-scope.js';
 import { recordCustomModelTombstone } from '../services/custom-model-tombstone.js';
@@ -1307,13 +1307,19 @@ keysRouter.post('/discovered-models', (req: Request, res: Response) => {
   const ids = [...new Set(parsed.data.models)];
   const nonChat = ids.filter(id => classifyModelId(id) !== undefined);
   const chat = ids.filter(id => classifyModelId(id) === undefined);
-  const result = registerDiscoveredModels(db, key.platform, chat.map(modelId => ({ modelId })), { explicit: true });
+  // Routers are listed by Fetch for an explicit pick, but registering one
+  // into the chain double-routes (the same reason the automatic pass skips
+  // them): a router id is reported back, not stored (Phase 6 review P2-6).
+  const routers = chat.filter(id => isRouterModelId(id));
+  const registerable = chat.filter(id => !isRouterModelId(id));
+  const result = registerDiscoveredModels(db, key.platform, registerable.map(modelId => ({ modelId })), { explicit: true });
   res.json({
     platform: key.platform,
     created: result.created.length,
     registered: result.created,
     existing: result.existing,
     skippedNonChat: nonChat,
+    skippedRouter: routers,
   });
 });
 

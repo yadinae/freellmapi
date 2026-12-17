@@ -397,7 +397,12 @@ describe('non-chat kind inferred from the model id (#1051)', () => {
     expect(kindOf('sdk-helper-7b')).toBeUndefined();       // sdk is not sd
     expect(kindOf('tootsie-8b')).toBeUndefined();          // no tts token
     expect(kindOf('wandering-llama-3b')).toBeUndefined();  // wandering is not wan
-    expect(kindOf('videosaurus')).toBe('video');           // but a video token anywhere counts
+    // Phase 6 review P2-2: a bare `video` token no longer counts — only
+    // named generation families do. A made-up id with `video` in it stays
+    // chat, and video-understanding chat models are no longer excluded.
+    expect(kindOf('videosaurus')).toBeUndefined();
+    expect(kindOf('DAMO-NLP-SG/VideoLLaMA3-7B')).toBeUndefined();
+    expect(kindOf('OpenGVLab/InternVideo2-Chat-8B')).toBeUndefined();
   });
 
   it('classifies bare string entries the same way', () => {
@@ -472,10 +477,12 @@ describe('router endpoints flagged on the discovered model (Phase 6)', () => {
       'openrouter/auto-code',
       'openrouter/fusion',
       'openrouter/pareto-code',
+      'openrouter/free',
       'kilo-auto/balanced',
       'kilo-auto/efficient',
       'kilo-auto/frontier',
       'nvidia/switchyard',
+      'nvidia/nemotron-3.5-decision-8b',
       'typesafe/jev-router',
       'recursive/flint-v1.1',
       'perplexity-ai/pplx-decider-v1.3',
@@ -490,6 +497,18 @@ describe('router endpoints flagged on the discovered model (Phase 6)', () => {
     for (const id of ['qwen3-4b', 'deepseek-ai/DeepSeek-V4-Flash', 'Qwen/Qwen3.5-27B', 'google/gemma-3-4b-it']) {
       expect(routerOf(id), id).toBeUndefined();
     }
+  });
+
+  it('does not flag a chat model that merely names a router token (Phase 6 review P2-1)', () => {
+    // A router token as an ordinary word in a chat model's name: the `chat`
+    // token wins, and a mid-name `toolcall` is not a router either.
+    for (const id of ['some-org/auto-chat', 'acme/fusion-7b-chat', 'acme/flint-chat', 'my-model-toolcall-v2']) {
+      expect(routerOf(id), id).toBeUndefined();
+    }
+    // But a `:free` suffix does not save a real router id, and a decision
+    // token anywhere still means a judge endpoint, not a chat model.
+    expect(routerOf('recursive/flint-v1.1:free')).toBe(true);
+    expect(routerOf('acme/decision-maker-7b')).toBe(true);
   });
 
   it('flags bare string entries the same way', () => {
