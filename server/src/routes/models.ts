@@ -618,8 +618,10 @@ const probeBodySchema = z.object({
   models: z.array(z.object({
     platform: z.string().min(1).max(50),
     modelId: z.string().min(1).max(200),
-  }).strict()).min(1).max(50),
-  maxTokens: z.number().int().positive().max(PROBE_CAP_TOKENS_DEFAULT).optional(),
+  }).strict()).min(1).max(10),
+  // min 32768: below the first ladder rung the service throws; a 400
+  // here is the honest answer, not a 500 from the service.
+  maxTokens: z.number().int().min(32768).max(PROBE_CAP_TOKENS_DEFAULT).optional(),
   force: z.boolean().optional(),
 }).strict();
 

@@ -22,7 +22,7 @@ import {
 import { ensureAllModelsInProfiles } from './profile-models.js';
 import { applyKeylessDefaults } from './keyless-defaults.js';
 import { resolveCatalogCapabilities } from '../lib/model-capabilities.js';
-import { documentedContextWindow } from '../lib/documented-context-windows.js';
+import { documentedContextWindow, isFeedContextWindowStamp } from '../lib/documented-context-windows.js';
 
 // Generative-media modalities are routed into the separate media_models table
 // (see services/media.ts), never into the chat `models` table.
@@ -561,7 +561,7 @@ function applyCatalogInner(db: Db, catalog: Catalog): NonNullable<SyncResult['co
   // transaction returns, so they cannot change underneath the loop.
   const newEvidence = catalogBringsNewEvidence(catalog);
 
-  const selectModel = db.prepare('SELECT id, enabled, source, context_window_source FROM models WHERE platform = ? AND model_id = ?');
+  const selectModel = db.prepare('SELECT id, enabled, source, context_window, context_window_source FROM models WHERE platform = ? AND model_id = ?');
   const updateModel = db.prepare(`
     UPDATE models SET
       display_name = @displayName, intelligence_rank = @intelligenceRank, speed_rank = @speedRank,
@@ -695,7 +695,7 @@ function applyCatalogInner(db: Db, catalog: Catalog): NonNullable<SyncResult['co
       inCatalog.add(`${m.platform}:${m.modelId}`);
 
       const row = selectModel.get(m.platform, m.modelId) as
-        | { id: number; enabled: number; source: string; context_window_source: string | null }
+        | { id: number; enabled: number; source: string; context_window: number | null; context_window_source: string | null }
         | undefined;
       // Collision rule: if the user hand-added a model and the catalog later
       // ships the same platform:model_id, the user row wins — the catalog
@@ -719,21 +719,42 @@ function applyCatalogInner(db: Db, catalog: Catalog): NonNullable<SyncResult['co
         tpm: m.limits.tpm,
         tpd: m.limits.tpd,
         monthlyTokenBudget: m.monthlyTokenBudget,
-        // A vendor-documented served window outranks the feed's value for
-        // the same (platform, model): the feed carries platform stamps
-        // (nvidia 8192, cloudflare 131072) that the documented table
-        // corrects, and without this the next sync would undo the
-        // documented backfill. The override never touches a row whose
-        // window was learned from a provider error (source 'error-exact'
-        // / 'error-approx') — the live measurement outranks the document,
-        // same guard as the documented backfill. The sync does not stamp
-        // context_window_source; the source backfill labels these rows
-        // 'documented' afterwards.
-        contextWindow:
-          row?.context_window_source === 'error-exact' ||
-          row?.context_window_source === 'error-approx'
-            ? m.contextWindow
-            : (documentedContextWindow(m.platform, m.modelId) ?? m.contextWindow),
+        // Context window, three-way precedence (Phase 3):
+        //  1. a window learned from a provider error (source
+        //     'error-exact' / 'error-approx') is a live measurement and
+        //     is NEVER overwritten by the sync — the old code wrote the
+        //     feed value back over it while leaving the source
+        //     'error-exact', a self-contradictory row the documented
+        //     backfill would then skip forever. The stored window is
+        //     written back verbatim (updateModel sets the column
+        //     unconditionally), so the value survives the sync intact.
+        //     (Recovery: if a provider later fixes its endpoint, the
+        //     learned low value stays pinned — same tradeoff as OpenLLM,
+        //     whose sync only fills missing windows. Re-probing is the
+        //     way back up; learn never raises a window.)
+        //  2. otherwise the vendor-documented window wins, but ONLY
+        //     when the feed carries no per-model information: feed NULL
+        //     or the platform stamp (nvidia 8192, cloudflare 131072,
+        //     anthropic 200000 — see isFeedContextWindowStamp). Any
+        //     other feed value is treated as adapter-reported and wins
+        //     over the table, per the table's own rule.
+        //  3. a feed value that is neither NULL nor a stamp is kept as
+        //     reported. The sync does not stamp context_window_source;
+        //     the source backfill labels documented rows afterwards.
+        contextWindow: (() => {
+          const errorLearned =
+            row?.context_window_source === 'error-exact' ||
+            row?.context_window_source === 'error-approx';
+          if (errorLearned) return row?.context_window ?? m.contextWindow;
+          const documented = documentedContextWindow(m.platform, m.modelId);
+          if (
+            documented != null &&
+            (m.contextWindow == null || isFeedContextWindowStamp(m.platform, m.contextWindow))
+          ) {
+            return documented;
+          }
+          return m.contextWindow;
+        })(),
         ...resolveCatalogCapabilities(m),
       };
       if (row) {

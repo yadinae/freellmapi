@@ -7,6 +7,27 @@ import { getActiveProfileId } from './profile-models.js';
 import { passesContextWindowFloor } from '../lib/min-context-window.js';
 import type { ContextWindowSource } from './ratelimit.js';
 
+/**
+ * Coerce a stored context_window_source to the known three values.
+ * The migration adds a bare TEXT column with no CHECK constraint, so
+ * a hand-written or future value must not leak into /v1/models as-is:
+ * anything outside the three known values reads as null (unknown
+ * provenance), the same as a row that predates tracking.
+ */
+export function asContextWindowSource(value: unknown): ContextWindowSource | null {
+  return value === 'documented' || value === 'error-exact' || value === 'error-approx'
+    ? value
+    : null;
+}
+
+/** Provenance rank for a unify-group source tie-break: a live
+ * measurement outranks a vendor document, which outranks unknown. */
+function sourceRank(source: ContextWindowSource | null): number {
+  if (source === 'error-exact' || source === 'error-approx') return 3;
+  if (source === 'documented') return 2;
+  return 0;
+}
+
 // Shared catalog-listing logic behind both the OpenAI `GET /v1/models` and the
 // Anthropic `GET /v1/models` endpoints, so the two wire formats list the exact
 // same models (only the envelope differs). Extracted verbatim from the OpenAI
@@ -250,10 +271,16 @@ export function buildModelListing(): ModelListing {
       const available = infos.some(i => i.available === 1) ? 1 : 0;
       const servable = servableContextWindow(infos.map(i => i.context_window));
       // The source of the member that provided the advertised (median)
-      // window; null when the window itself is unknown.
+      // window; null when the window itself is unknown. On a tie
+      // (several members share the median window with different
+      // sources), the live measurement wins over the document — the
+      // same precedence the sync and the backfills use — instead of
+      // whichever row the DB happened to return first.
       const sourceRow = servable == null
         ? undefined
-        : infos.find(i => i.context_window === servable);
+        : infos
+            .filter(i => i.context_window === servable)
+            .sort((a, b) => sourceRank(asContextWindowSource(b.context_window_source)) - sourceRank(asContextWindowSource(a.context_window_source)))[0];
       allListed.push({
         id: g.canonicalId,
         name: g.groupLabel,
@@ -261,7 +288,7 @@ export function buildModelListing(): ModelListing {
         available,
         enabled: 1,
         contextWindow: advertisedContextWindow(servable),
-        contextWindowSource: sourceRow?.context_window_source ?? null,
+        contextWindowSource: asContextWindowSource(sourceRow?.context_window_source),
         intel: Math.min(...infos.map(i => i.intelligence_rank)),
         platforms: [...new Set(infos.map(i => i.platform))],
         supportsTools: infos.some(i => i.supports_tools === 1),
@@ -293,7 +320,7 @@ export function buildModelListing(): ModelListing {
     allListed = models.map(m => ({
       id: m.model_id, name: m.display_name, ownedBy: m.platform,
       available: m.available, enabled: m.enabled, contextWindow: advertisedContextWindow(m.context_window),
-      contextWindowSource: m.context_window_source ?? null,
+      contextWindowSource: asContextWindowSource(m.context_window_source),
       intel: m.intelligence_rank,
       platforms: [m.platform],
       supportsTools: m.supports_tools === 1,

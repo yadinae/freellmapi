@@ -20,10 +20,11 @@
 // Safety: manual trigger only, never a migration; {dryRun: true} (the
 // default) only counts and lists the before/after pairs; writes are guarded
 // by the same scope predicate, so a re-run finds an empty scope and writes
-// nothing. The catalog sync fills a missing window from the same table and
-// never lets the feed's platform stamp overwrite a documented value, so a
-// repair is not undone by the next sync. Production runs need a separate
-// operator go-ahead — this endpoint is the mechanism, not the authorization.
+// nothing. The catalog sync fills a missing window from the same table
+// (feed NULL or a platform stamp) and never lets the feed's platform
+// stamp overwrite a documented value, so a repair is not undone by the
+// next sync. Production runs need a separate operator go-ahead — this
+// endpoint is the mechanism, not the authorization.
 
 import { getDb } from '../db/index.js';
 import {
@@ -88,6 +89,10 @@ export function runDocumentedContextWindowBackfill({
     if (!row) continue;
     // Live error-learned values outrank the document.
     if (row.context_window_source === 'error-exact' || row.context_window_source === 'error-approx') continue;
+    // The UPDATE below also requires (source IS NULL OR source =
+    // 'documented'); the scope must say the same, or a row with any
+    // other source value would be counted in `total` and never written.
+    if (row.context_window_source !== null && row.context_window_source !== 'documented') continue;
     const from = row.context_window == null ? null : Number(row.context_window);
     if (from === entry.window) continue;
     samples.push({

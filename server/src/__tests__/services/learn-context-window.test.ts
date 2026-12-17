@@ -164,4 +164,12 @@ describe('learnContextWindowFromError with the refused request size (#1717)', ()
     expect(learnContextWindowFromError(id, groq, 33_476)).toBeNull();
     expect(windowOf(id)).toBe(131_072);
   });
+
+  it('never reads an exact window out of a throughput error that quotes one (review R1 P2-7)', () => {
+    const id = insertModel(1_048_576);
+    const quoted = { message: 'API error 429: exceeded this model context window limit (24000)' };
+    expect(learnContextWindowFromError(id, quoted, 500_000)).toBeNull();
+    expect(windowOf(id)).toBe(1_048_576);
+    expect(sourceOf(id)).toBeNull();
+  });
 });

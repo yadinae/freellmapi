@@ -33,7 +33,13 @@
 // run writes each concluded window as soon as its ladder finishes, so a
 // run killed mid-flight keeps its partial results. Idempotency comes from
 // the scope predicate, like the backfills: a re-run finds filled rows
-// already known and skips them.
+// already known and skips them. The report carries
+// estimatedMaxInputTokens — the worst-case input tokens the run could
+// send (ladder ceiling × probed models) — because NULL pricing fails
+// open and this number, not a price column, is the cost control: read
+// it on the dry run before approving a real one. The route caps a call
+// at 10 models; the endpoint is a synchronous long task, so keep runs
+// small (a 10-model × 4-rung run is the practical ceiling).
 
 import { getDb } from '../db/index.js';
 import { resolveProvider } from '../providers/index.js';
@@ -124,19 +130,21 @@ export type ProbeWindowSource = 'error-exact' | 'error-approx';
 
 /** What a failed step says about the window (pure).
  *
- * The exact path needs no gate: all five patterns require length
- * phrasing, so a quota/404/key error can never produce an exact value.
- * The 0.9x fallback is different — `windowFromRefusedSize` returns a
- * number for ANY non-throughput message, so it would turn "model not
- * found" or "insufficient credits" into a bogus window. The fallback
- * therefore requires either length wording in the error, or an earlier
- * rung that already passed with its marker (a model that just worked
- * and then rejects a bigger prompt is rejecting on length), and it
- * refuses outright on quota/credit/auth/not-found/filter wording — and
- * on rate-limit wording too ("Too Many Requests" / 429 with no status
- * must never become a window, even after a confirmed rung: the ladder
- * treats a bare 429 text as rate-limited before classification, and
- * this regex is the second line of defence for direct callers).
+ * The non-window gate runs FIRST: a message carrying both throughput
+ * wording and length phrasing (a 429 body quoting the window) must
+ * never become a measured window, even though the exact patterns
+ * would read the quoted number. The 0.9x fallback is different —
+ * `windowFromRefusedSize` returns a number for ANY non-throughput
+ * message, so it would turn "model not found" or "insufficient
+ * credits" into a bogus window. The fallback therefore requires
+ * either length wording in the error, or an earlier rung that already
+ * passed with its marker (a model that just worked and then rejects a
+ * bigger prompt is rejecting on length), and it refuses outright on
+ * quota/credit/auth/not-found/filter wording — and on rate-limit
+ * wording too ("Too Many Requests" / 429 with no status must never
+ * become a window, even after a confirmed rung: the ladder treats a
+ * bare 429 text as rate-limited before classification, and this regex
+ * is the second line of defence for direct callers).
  */
 const LENGTH_REJECTION_HINT =
   /too\s+long|context\s*(length|window)|prompt\s+too\s+(long|large|big)|input\s+too\s+(long|large|big)|exceed\w*\s+(the\s+)?(maximum\s+)?context/i;
@@ -148,9 +156,9 @@ export function classifyFailedStep(
   refusedTokens: number,
   hadConfirmedStep = false,
 ): { source: ProbeWindowSource; window: number } | null {
+  if (NON_WINDOW_REJECTION.test(error ?? '')) return null;
   const exact = parseProviderContextWindow(error);
   if (exact != null) return { source: 'error-exact', window: exact };
-  if (NON_WINDOW_REJECTION.test(error ?? '')) return null;
   if (!LENGTH_REJECTION_HINT.test(error ?? '') && !hadConfirmedStep) return null;
   const approx = windowFromRefusedSize(error, refusedTokens);
   if (approx != null) return { source: 'error-approx', window: approx };
@@ -502,6 +510,17 @@ export interface ProbeRunResult {
   probed: number;
   skipped: number;
   written: number;
+  /**
+   * Upper bound on input tokens the run could send: the sum, over every
+   * model actually probed, of the ladder rungs at or under maxTokens.
+   * The ladder stops at the first rejection, so a real run normally
+   * spends far less; this is the worst case the operator approves when
+   * they turn dryRun off. Rows with NULL pricing fail open (upstream
+   * has no free/paid predicate), so this number — not a price column —
+   * is the cost control: read it on the dry run before approving a
+   * real one.
+   */
+  estimatedMaxInputTokens: number;
 }
 
 interface CatalogProbeRow {
@@ -543,13 +562,19 @@ export async function runContextWindowProbe(opts: {
   }
   const db = getDb();
 
+  // Case-normalize the request up front: the catalog lookup is
+  // case-insensitive (LOWER() below), the dedup key and the
+  // rate-limited set are lower-cased too, so "NVIDIA" cannot slip past
+  // the not-in-catalog check, dodge dedup, or evade a platform stop.
+  // Results echo the row's stored (canonical) platform/model_id, not
+  // the request's spelling.
   const seen = new Set<string>();
   const requested: ProbeRequestedModel[] = [];
   for (const m of opts.models) {
-    const key = `${m.platform}||${m.modelId}`;
+    const key = `${m.platform.trim().toLowerCase()}||${m.modelId.trim().toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    requested.push(m);
+    requested.push({ platform: m.platform.trim(), modelId: m.modelId.trim() });
   }
 
   const callModel =
@@ -557,9 +582,15 @@ export async function runContextWindowProbe(opts: {
   const rateLimited = new Set<string>();
   const results: ProbeModelResult[] = [];
   let written = 0;
+  let estimatedMaxInputTokens = 0;
+  // The ladder spends at most the sum of its rungs on one model; that
+  // per-model ceiling is the run's cost estimate (see ProbeRunResult).
+  const ladderCeilingTokens = PROBE_LADDER_TOKENS.filter((t) => t <= maxTokens)
+    .reduce((sum, t) => sum + t, 0);
 
   for (const m of requested) {
-    if (rateLimited.has(m.platform)) {
+    const platformKey = m.platform.toLowerCase();
+    if (rateLimited.has(platformKey)) {
       results.push({
         platform: m.platform,
         modelId: m.modelId,
@@ -569,9 +600,9 @@ export async function runContextWindowProbe(opts: {
       continue;
     }
     const row = db.prepare(
-      `SELECT id, context_window, paid_input_per_m, paid_output_per_m FROM models
-       WHERE platform = ? AND model_id = ? AND enabled = 1 ORDER BY id LIMIT 1`,
-    ).get(m.platform, m.modelId) as unknown as CatalogProbeRow | undefined;
+      `SELECT id, platform, model_id, context_window, paid_input_per_m, paid_output_per_m FROM models
+       WHERE LOWER(platform) = ? AND LOWER(model_id) = ? AND enabled = 1 ORDER BY id LIMIT 1`,
+    ).get(platformKey, m.modelId.toLowerCase()) as unknown as (CatalogProbeRow & { platform: string; model_id: string }) | undefined;
     if (!row) {
       results.push({
         platform: m.platform,
@@ -581,15 +612,18 @@ export async function runContextWindowProbe(opts: {
       });
       continue;
     }
+    // Echo the stored canonical spelling from here on.
+    const platform = row.platform;
+    const modelId = row.model_id;
     const modelDbId = Number(row.id);
     const storedWindow = row.context_window == null ? null : Number(row.context_window);
     // Upstream has no models.kind column (OpenLLM's kind gate, PR #326,
     // was never ported). The equivalent non-chat signals are the
     // specialist-task registry and the toolcall-decision ids.
-    if (specialistTask(m.modelId, m.platform) != null || isToolcallDecision(m.platform, m.modelId)) {
+    if (specialistTask(modelId, platform) != null || isToolcallDecision(platform, modelId)) {
       results.push({
-        platform: m.platform,
-        modelId: m.modelId,
+        platform,
+        modelId,
         status: 'skipped',
         skipReason: 'non-chat-kind',
         modelDbId,
@@ -600,8 +634,8 @@ export async function runContextWindowProbe(opts: {
     // free/paid predicate; a positive price is the only explicit signal).
     if ((row.paid_input_per_m ?? 0) > 0 || (row.paid_output_per_m ?? 0) > 0) {
       results.push({
-        platform: m.platform,
-        modelId: m.modelId,
+        platform,
+        modelId,
         status: 'skipped',
         skipReason: 'paid-pricing',
         modelDbId,
@@ -610,8 +644,8 @@ export async function runContextWindowProbe(opts: {
     }
     if (storedWindow != null && !force) {
       results.push({
-        platform: m.platform,
-        modelId: m.modelId,
+        platform,
+        modelId,
         status: 'skipped',
         skipReason: 'known-window',
         knownWindow: storedWindow,
@@ -619,16 +653,17 @@ export async function runContextWindowProbe(opts: {
       });
       continue;
     }
+    estimatedMaxInputTokens += ladderCeilingTokens;
     const ladder = await probeModelLadder({
-      platform: m.platform,
-      modelId: m.modelId,
+      platform,
+      modelId,
       maxTokens,
-      chat: (prompt) => callModel(m.platform, m.modelId, modelDbId, prompt),
+      chat: (prompt) => callModel(platform, modelId, modelDbId, prompt),
     });
-    if (ladder.stopPlatform) rateLimited.add(m.platform);
+    if (ladder.stopPlatform) rateLimited.add(platformKey);
     const base: ProbeModelResult = {
-      platform: m.platform,
-      modelId: m.modelId,
+      platform,
+      modelId,
       status: 'probed',
       modelDbId,
       conclusion: ladder.conclusion,
@@ -644,7 +679,15 @@ export async function runContextWindowProbe(opts: {
     };
     if (ladder.conclusion === 'window' && ladder.window !== undefined) {
       if (dryRun) {
-        base.wouldWrite = ladder.window;
+        // A dry run must prefigure the real run exactly: a force-probed
+        // known row is never written for real, so it must not report
+        // wouldWrite either — it reports writeSkipped, like the real
+        // run does.
+        if (storedWindow == null) {
+          base.wouldWrite = ladder.window;
+        } else {
+          base.writeSkipped = 'known-window';
+        }
       } else if (storedWindow == null) {
         // Write from the ladder's full error text, not the truncated
         // report copy: re-parsing the truncated text could lose an exact
@@ -677,5 +720,6 @@ export async function runContextWindowProbe(opts: {
     probed: results.filter((r) => r.status === 'probed').length,
     skipped: results.filter((r) => r.status === 'skipped').length,
     written,
+    estimatedMaxInputTokens,
   };
 }

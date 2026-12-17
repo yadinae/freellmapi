@@ -64,6 +64,11 @@ describe('runDocumentedContextWindowBackfill', () => {
     const correctRow = insertModel('cloudflare', '@cf/meta/llama-guard-3-8b', 131072);
     const learnedRow = insertModel('cloudflare', '@cf/qwen/qwen3.8-27b', 24000, 'error-exact');
     insertModel('groq', 'not-in-table', null);
+    // A row whose source is outside the known three values must not be
+    // counted: the UPDATE predicate (source IS NULL OR 'documented')
+    // would never write it, so counting it would make total > updated
+    // with no error (review R1 P2-1).
+    insertModel('nvidia', 'stepfun-ai/step-5-preview', 999999, 'weird-source');
 
     const result = runDocumentedContextWindowBackfill({ dryRun: true });
     expect(result.dryRun).toBe(true);
@@ -103,30 +108,34 @@ describe('runContextWindowSourceBackfill', () => {
     getDb().prepare('DELETE FROM models').run();
     getDb().prepare('PRAGMA foreign_keys = ON').run();
     const db = getDb();
-    db.prepare(
+    const insert = db.prepare(
       `INSERT INTO models (platform, model_id, display_name, intelligence_rank, speed_rank, context_window, context_window_source)
-       VALUES ('groq', 'legacy-a', 'M', 50, 50, 8192, NULL)`,
-    ).run();
-    db.prepare(
-      `INSERT INTO models (platform, model_id, display_name, intelligence_rank, speed_rank, context_window, context_window_source)
-       VALUES ('groq', 'legacy-b', 'M', 50, 50, NULL, NULL)`,
-    ).run();
-    db.prepare(
-      `INSERT INTO models (platform, model_id, display_name, intelligence_rank, speed_rank, context_window, context_window_source)
-       VALUES ('groq', 'learned-c', 'M', 50, 50, 24000, 'error-exact')`,
-    ).run();
+       VALUES (?, ?, 'M', 50, 50, ?, ?)`,
+    );
+    // Not in the documented table at all: provenance unknown, stays NULL.
+    insert.run('groq', 'legacy-a', 8192, null);
+    insert.run('groq', 'legacy-b', null, null);
+    // Already at its documented value (llama-guard-3-8b is 131072): the
+    // only row this backfill may honestly label 'documented'.
+    insert.run('cloudflare', '@cf/meta/llama-guard-3-8b', 131072, null);
+    // Looks exactly like a pre-provenance error-learned row (stored
+    // 24000, source NULL, documented 262144): stamping it 'documented'
+    // would strip the sync/backfill protection from a live measurement
+    // (review R1 P0-2). It must stay NULL.
+    insert.run('cloudflare', '@cf/qwen/qwen3.8-27b', 24000, null);
+    insert.run('groq', 'learned-c', 24000, 'error-exact');
   });
 
-  it('dryRun counts only rows with a stored window and NULL source', () => {
+  it('dryRun counts only rows whose stored window equals the documented value', () => {
     const result = runContextWindowSourceBackfill({ dryRun: true });
     expect(result.total).toBe(1);
     expect(result.updated).toBe(0);
     expect(result.samples).toEqual([
-      { platform: 'groq', modelId: 'legacy-a', contextWindow: 8192, from: null, to: 'documented' },
+      { platform: 'cloudflare', modelId: '@cf/meta/llama-guard-3-8b', contextWindow: 131072, from: null, to: 'documented' },
     ]);
   });
 
-  it('apply stamps the legacy label and leaves windows untouched', () => {
+  it('apply stamps only the matching row and leaves windows untouched', () => {
     const result = runContextWindowSourceBackfill({ dryRun: false });
     expect(result.updated).toBe(1);
     const db = getDb();
@@ -136,8 +145,10 @@ describe('runContextWindowSourceBackfill', () => {
       context_window_source: string | null;
     }[];
     expect(rows).toEqual([
+      { model_id: '@cf/meta/llama-guard-3-8b', context_window: 131072, context_window_source: 'documented' },
+      { model_id: '@cf/qwen/qwen3.8-27b', context_window: 24000, context_window_source: null },
       { model_id: 'learned-c', context_window: 24000, context_window_source: 'error-exact' },
-      { model_id: 'legacy-a', context_window: 8192, context_window_source: 'documented' },
+      { model_id: 'legacy-a', context_window: 8192, context_window_source: null },
       { model_id: 'legacy-b', context_window: null, context_window_source: null },
     ]);
     expect(runContextWindowSourceBackfill({ dryRun: true }).total).toBe(0);
@@ -159,27 +170,47 @@ describe('catalog sync keeps documented values (sync-fill)', () => {
 
   type AnyCatalog = Parameters<typeof applyCatalog>[1];
 
-  it('does not let the feed platform stamp overwrite a documented value', () => {
+  function syncOne(
+    platform: string,
+    modelId: string,
+    feedWindow: number | null,
+    storedWindow: number | null,
+    storedSource: string | null,
+  ): { context_window: number | null; context_window_source: string | null } {
     const db = getDb();
-    db.prepare(
-      `INSERT INTO models (platform, model_id, display_name, intelligence_rank, speed_rank, context_window, enabled, source)
-       VALUES ('cloudflare', '@cf/openai/gpt-oss-120b', 'M', 50, 50, 131072, 1, 'catalog')`,
-    ).run();
+    // Tests in this describe share one in-memory DB; a previous test's
+    // row for the same (platform, model_id) survives its own sync (it
+    // was in that catalog, so the prune kept it). Reset it in place
+    // instead of re-inserting — a DELETE would trip the
+    // fallback_config / profile_models FKs.
+    const existing = db.prepare(
+      'SELECT id FROM models WHERE platform = ? AND model_id = ?',
+    ).get(platform, modelId) as { id: number } | undefined;
+    if (existing) {
+      db.prepare(
+        `UPDATE models SET context_window = ?, context_window_source = ?, enabled = 1, source = 'catalog' WHERE id = ?`,
+      ).run(storedWindow, storedSource, existing.id);
+    } else {
+      db.prepare(
+        `INSERT INTO models (platform, model_id, display_name, intelligence_rank, speed_rank, context_window, context_window_source, enabled, source)
+         VALUES (?, ?, 'M', 50, 50, ?, ?, 1, 'catalog')`,
+      ).run(platform, modelId, storedWindow, storedSource);
+    }
     const catalog: AnyCatalog = {
       version: '2099.01.01',
       generatedAt: new Date().toISOString(),
       tier: 'live',
       models: [
         {
-          platform: 'cloudflare',
-          modelId: '@cf/openai/gpt-oss-120b',
+          platform,
+          modelId,
           displayName: 'M',
           intelligenceRank: 50,
           speedRank: 50,
           sizeLabel: 'Large',
           limits: { rpm: null, rpd: null, tpm: null, tpd: null },
           monthlyTokenBudget: '~1M',
-          contextWindow: 131072,
+          contextWindow: feedWindow,
           enabled: true,
           supportsVision: false,
           supportsTools: false,
@@ -188,9 +219,34 @@ describe('catalog sync keeps documented values (sync-fill)', () => {
       quirks: [],
     };
     applyCatalog(db, catalog);
-    const row = db.prepare(
-      'SELECT context_window FROM models WHERE platform = ? AND model_id = ?',
-    ).get('cloudflare', '@cf/openai/gpt-oss-120b') as { context_window: number };
+    return db.prepare(
+      'SELECT context_window, context_window_source FROM models WHERE platform = ? AND model_id = ?',
+    ).get(platform, modelId) as { context_window: number | null; context_window_source: string | null };
+  }
+
+  it('does not let the feed platform stamp overwrite a documented value', () => {
+    const row = syncOne('cloudflare', '@cf/openai/gpt-oss-120b', 131072, 131072, null);
+    expect(row.context_window).toBe(128000);
+  });
+
+  it('never overwrites a window learned from a provider error (review R1 P0-1)', () => {
+    // Learned 24000 from a real rejection; the feed still says 131072.
+    // The old code wrote the feed value back while leaving the source
+    // 'error-exact' — a self-contradictory row the backfill would then
+    // skip forever.
+    const row = syncOne('cloudflare', '@cf/qwen/qwq-32b', 131072, 24000, 'error-exact');
+    expect(row).toEqual({ context_window: 24000, context_window_source: 'error-exact' });
+  });
+
+  it('keeps an adapter-reported feed value over the documented table (review R1 P1-1)', () => {
+    // Feed 100000 is neither NULL nor the cloudflare stamp (131072):
+    // it is treated as adapter-reported and wins over documented 128000.
+    const row = syncOne('cloudflare', '@cf/openai/gpt-oss-120b', 100000, 131072, null);
+    expect(row.context_window).toBe(100000);
+  });
+
+  it('fills a missing window from the documented table when the feed is NULL', () => {
+    const row = syncOne('cloudflare', '@cf/openai/gpt-oss-120b', null, null, null);
     expect(row.context_window).toBe(128000);
   });
 });

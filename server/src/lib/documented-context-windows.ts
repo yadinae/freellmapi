@@ -19,11 +19,28 @@
 // (and never lets the feed's platform stamp overwrite a documented
 // value); the documented-context-window backfill repairs already-stored
 // rows. An adapter-reported window always wins over the table — the
-// table only fills a gap or corrects a known platform stamp.
+// table only fills a gap or corrects a known platform stamp. The sync
+// decides "stamp vs reported" from the FEED value (see
+// isFeedContextWindowStamp): the feed carries the platform stamp when
+// it has no per-model value, so a feed value equal to the stamp (or
+// NULL) is replaced by the documented window, while any other feed
+// value is treated as adapter-reported and kept. A window learned from
+// a provider error (source 'error-exact' / 'error-approx') is never
+// touched by the sync at all — the live measurement outranks both the
+// feed and the document.
 //
 // Origin: OpenLLM worker/src/lib/model-capabilities.ts
 // (DOCUMENTED_CONTEXT_WINDOWS), copied verbatim 2026-12-17; keep the
 // entries in sync with that table when it grows.
+//
+// Review 2026-12-17 (R1): the aihorde id below ends in a hyphen in the
+// live DB too (verified byte-for-byte, not a truncation); radeon
+// Hy4-flash 1048320 is confirmed against AMD's own catalog page
+// (https://amd-aim.github.io/radeon-cloud-docs/models/overview/).
+// pplx-decider-v1.3 keeps the Perplexity-documented 262144 even though
+// the NIM H20 profile caps context at 131065 — the table records the
+// vendor-documented window; a too-large value is corrected live by
+// error learning when the endpoint rejects an oversized prompt.
 
 export interface DocumentedContextWindow {
   platform: string;
@@ -178,4 +195,26 @@ export function documentedContextWindowSource(platform: string, modelId: string)
     if (entry.platform === p && entry.modelId.toLowerCase() === id) return entry.source;
   }
   return undefined;
+}
+
+/**
+ * Platform-default context windows the signed catalog feed stamps onto
+ * rows when it has no per-model value (not a measurement — the feed
+ * carries the same number for every model on the platform). The sync
+ * treats a feed value equal to its platform's stamp (or NULL) as "no
+ * per-model information" and lets the documented table override it;
+ * any other feed value is treated as adapter-reported and wins over
+ * the table. google is absent: its feed rows carry NULL, which the
+ * NULL branch already covers. Keep in step with the backfill header's
+ * list of known stamps.
+ */
+export const PLATFORM_CONTEXT_WINDOW_STAMPS: Readonly<Record<string, number>> = {
+  nvidia: 8192,
+  cloudflare: 131072,
+  anthropic: 200000,
+};
+
+/** True when the feed's window for this platform is its platform stamp. */
+export function isFeedContextWindowStamp(platform: string, window: number): boolean {
+  return PLATFORM_CONTEXT_WINDOW_STAMPS[platform.trim().toLowerCase()] === window;
 }

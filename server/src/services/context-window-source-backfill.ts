@@ -1,27 +1,39 @@
-// Context-window source backfill (Phase 3, ported from OpenLLM r25).
+// Context-window source backfill (Phase 3, ported from OpenLLM r25,
+// adapted: see the scope note below).
 //
 // Stamps the provenance of the stored window onto rows that predate
-// provenance tracking. Run AFTER the documented backfill — order matters:
-// the documented backfill corrects wrong values first; this one only
-// labels what is left.
+// provenance tracking. Run AFTER the documented backfill — order
+// matters: the documented backfill corrects wrong values first and
+// stamps them 'documented' itself; this one only labels rows that
+// already sit at their documented value.
 //
-// Scope: every row with a stored context_window whose
-// context_window_source is still NULL. Those rows were written before the
-// source column existed — by the documented backfill, the sync (documented
-// table / upstream discovery), or the router's learnContextWindowFromError
-// — so the stamp is a legacy label, not a per-row audit: it means "value
-// predates provenance tracking, treated as documented". A small unknown
-// subset was in fact learned from a provider error (learn wrote windows
-// without a source before this column existed); there is no audit trail to
-// separate them, and the label is the honest legacy default.
+// Scope: a row is stamped ONLY when its stored window equals the
+// vendor-documented window for its (platform, model). That is the
+// only claim the stamp can honestly make without an audit trail:
+// "this value is consistent with the vendor's own page". Every other
+// pre-provenance row keeps source NULL — unknown provenance, not
+// documented.
+//
+// Why not stamp everything (the OpenLLM shape): OpenLLM's sync only
+// fills a MISSING window, so a mislabelled row is harmless there. This
+// install's sync overwrites stored windows (feed value, or the
+// documented value when the feed carries a platform stamp), and both
+// the sync and the documented backfill key their protection on the
+// source column. Stamping an error-learned row 'documented' would
+// strip its protection: the next sync would overwrite its measured
+// window with the documented or feed value, and the documented
+// backfill would never repair it. So the honest scope is the narrow
+// one: stored == documented, or nothing.
 //
 // Safety: manual trigger only, never a migration; {dryRun: true} (the
-// default) only counts and samples the in-scope rows; writes are guarded
-// by the same scope predicate, so a re-run finds an empty scope and writes
-// nothing. Rows the probe or the router learn after this column exists
-// already carry their source at write time and are never in scope.
+// default) only counts and samples the in-scope rows; writes are
+// guarded by the same scope predicate (stored == documented AND
+// source NULL), so a re-run finds an empty scope and writes nothing.
+// Rows the probe or the router learn after this column exists already
+// carry their source at write time and are never in scope.
 
 import { getDb } from '../db/index.js';
+import { documentedContextWindow } from '../lib/documented-context-windows.js';
 
 /** Samples are a look at the scope, not the whole list. */
 export const CONTEXT_WINDOW_SOURCE_BACKFILL_SAMPLE_LIMIT = 50;
@@ -33,13 +45,13 @@ export interface ContextWindowSourceBackfillSample {
   contextWindow: number;
   /** Stored source before the run (always null in scope). */
   from: null;
-  /** The legacy label stamped onto pre-provenance rows. */
+  /** Stamped only when the stored window equals the documented value. */
   to: 'documented';
 }
 
 export interface ContextWindowSourceBackfillResult {
   dryRun: boolean;
-  /** Rows in scope (stored window, source still NULL). */
+  /** Rows in scope (stored window equals the documented value, source still NULL). */
   total: number;
   /** Rows actually written (0 on a dry run). */
   updated: number;
@@ -63,7 +75,14 @@ export function runContextWindowSourceBackfill({
   const rows = db.prepare(
     'SELECT platform, model_id, context_window FROM models WHERE context_window IS NOT NULL AND context_window_source IS NULL ORDER BY platform, model_id',
   ).all() as { platform: string; model_id: string; context_window: number }[];
-  const samples: ContextWindowSourceBackfillSample[] = rows
+  // Only rows whose stored window already equals the vendor-documented
+  // value may be labelled 'documented'. Everything else keeps NULL:
+  // its provenance is unknown, and stamping it would strip the
+  // error-learned protection in the sync and the documented backfill.
+  const inScope = rows.filter(
+    (row) => documentedContextWindow(row.platform, row.model_id) === Number(row.context_window),
+  );
+  const samples: ContextWindowSourceBackfillSample[] = inScope
     .slice(0, CONTEXT_WINDOW_SOURCE_BACKFILL_SAMPLE_LIMIT)
     .map((row) => ({
       platform: row.platform,
@@ -77,15 +96,15 @@ export function runContextWindowSourceBackfill({
   if (!dryRun) {
     const update = db.prepare(
       `UPDATE models SET context_window_source = 'documented'
-       WHERE platform = ? AND model_id = ? AND context_window IS NOT NULL AND context_window_source IS NULL`,
+       WHERE platform = ? AND model_id = ? AND context_window = ? AND context_window_source IS NULL`,
     );
     const write = db.transaction(() => {
-      for (const row of rows) {
-        updated += update.run(row.platform, row.model_id).changes;
+      for (const row of inScope) {
+        updated += update.run(row.platform, row.model_id, Number(row.context_window)).changes;
       }
     });
     write();
   }
 
-  return { dryRun, total: rows.length, updated, samples };
+  return { dryRun, total: inScope.length, updated, samples };
 }

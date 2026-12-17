@@ -1813,11 +1813,12 @@ const CONTEXT_WINDOW_PATTERNS: RegExp[] = [
 export const MIN_LEARNED_CONTEXT_WINDOW = 1024;
 
 // Provenance of a stored context_window (OpenLLM r25, ported 2026-12-17).
-// 'documented' is stamped by the documented backfill / catalog sync onto
-// vendor-documented values; 'error-exact' / 'error-approx' are written by
-// learnContextWindowFromError alongside the window it learns (the probe
-// reports the same two values as its ladder conclusion source). NULL =
-// the value predates provenance tracking.
+// 'documented' is stamped by the documented backfill / source backfill
+// onto vendor-documented values; 'error-exact' / 'error-approx' are
+// written by learnContextWindowFromError alongside the window it learns
+// (the probe reports the same two values as its ladder conclusion
+// source). The catalog sync never stamps a source. NULL = the value
+// predates provenance tracking.
 export type ContextWindowSource = 'documented' | 'error-exact' | 'error-approx';
 
 // Share of a refused request's size recorded as the window when the provider
@@ -1874,6 +1875,13 @@ export function learnContextWindowFromError(
   err: { message?: string },
   requestTokens?: number,
 ): number | null {
+  // A message that carries BOTH throughput wording and length phrasing
+  // (a 429 body quoting the window) is a throughput rejection, not a
+  // window report: the exact patterns below would otherwise read the
+  // quoted number as a measured window. Refusing to learn is the safe
+  // direction — the row keeps its old (higher) window and the next
+  // oversized request is retried, not sized out on a misread.
+  if (err?.message && THROUGHPUT_REJECTION.test(err.message)) return null;
   const exact = parseProviderContextWindow(err?.message);
   const window = exact ?? windowFromRefusedSize(err?.message, requestTokens);
   if (window == null) return null;

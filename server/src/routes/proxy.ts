@@ -498,6 +498,7 @@ function buildCatalogEntries(filters: {
         name: a.displayName,
         context_window: autoContextWindow,
         context_length: autoContextWindow,
+        context_window_source: null,
         available: true,
         unavailable_reason: null,
       }))
@@ -546,6 +547,10 @@ function buildCatalogEntries(filters: {
     // (#2122, #2087). Additive and opt-in: clients size to context_window by
     // default; `freellmapi setup-claude --context-window max` sizes to this.
     max_context_window: autoMaxContextWindow(),
+    // Virtual entries have no single provenance: the window is an
+    // aggregate over the chain, so the source is null (same shape as
+    // catalog entries, which always carry the field).
+    context_window_source: null,
     available: true,
     unavailable_reason: null,
   };
@@ -557,6 +562,7 @@ function buildCatalogEntries(filters: {
     name: 'Fusion (panel of models answer in parallel, a judge synthesizes one answer)',
     context_window: autoContextWindow,
     context_length: autoContextWindow,
+    context_window_source: null,
     // Available whenever auto is — fusion needs at least one routable model.
     available: autoContextWindow != null,
     unavailable_reason: autoContextWindow != null ? null : 'no_models',
@@ -576,6 +582,7 @@ function buildCatalogEntries(filters: {
         name: `Auto: ${p.name} (named fallback chain)`,
         context_window: ctx,
         context_length: ctx,
+        context_window_source: null,
         available: p.usable === 1,
         unavailable_reason: p.usable === 1 ? null : 'no_models',
       };

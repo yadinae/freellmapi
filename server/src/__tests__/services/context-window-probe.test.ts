@@ -48,6 +48,12 @@ describe('classifyFailedStep', () => {
     expect(classifyFailedStep('invalid api key', 65536, true)).toBeNull();
   });
 
+  it('never reads an exact window out of a throughput error that quotes one (review R1 P2-7)', () => {
+    // A 429 body quoting the window is a rate limit, not a measurement.
+    expect(classifyFailedStep('API error 429: exceeded this model context window limit (24000)', 32768)).toBeNull();
+    expect(classifyFailedStep('API error 429: exceeded this model context window limit (24000)', 32768, true)).toBeNull();
+  });
+
   it('refuses the fallback without length wording and without a confirmed rung', () => {
     expect(classifyFailedStep('something went wrong', 65536)).toBeNull();
   });
@@ -227,5 +233,50 @@ describe('runContextWindowProbe', () => {
     expect(result.models[0].writeSkipped).toBe('known-window');
     const row = getDb().prepare('SELECT context_window FROM models WHERE model_id = ?').get('probe-b') as { context_window: number | null };
     expect(row.context_window).toBe(131072);
+  });
+
+  it('dryRun + force reports writeSkipped, not wouldWrite (review R1 P1-2)', async () => {
+    const result = await runContextWindowProbe({
+      dryRun: true,
+      force: true,
+      models: [{ platform: 'nvidia', modelId: 'probe-b' }],
+      callModel: exactErrorChat,
+    });
+    expect(result.models[0].status).toBe('probed');
+    expect(result.models[0].conclusion).toBe('window');
+    expect(result.models[0].window).toBe(49152);
+    // A real run would not write this (known row); the dry run must
+    // prefigure that exactly, not report wouldWrite.
+    expect(result.models[0].wouldWrite).toBeUndefined();
+    expect(result.models[0].writeSkipped).toBe('known-window');
+    // One probed model × the full ladder ceiling (32K+64K+128K+256K).
+    expect(result.estimatedMaxInputTokens).toBe(32768 + 65536 + 131072 + 262144);
+  });
+
+  it('matches platform/model case-insensitively and echoes the stored spelling (review R1 P2-4)', async () => {
+    getDb().prepare(
+      `INSERT INTO models (platform, model_id, display_name, intelligence_rank, speed_rank, context_window, paid_input_per_m, enabled)
+       VALUES ('nvidia', 'probe-c', 'M', 50, 50, NULL, NULL, 1)`,
+    ).run();
+    const result = await runContextWindowProbe({
+      dryRun: true,
+      models: [
+        { platform: 'NVIDIA', modelId: 'Probe-C' },
+        // Same row in a different case: dedup must collapse it.
+        { platform: 'nvidia', modelId: 'probe-c' },
+        // A known row in the wrong case must find the row (known-window),
+        // not report not-in-catalog.
+        { platform: 'NVIDIA', modelId: 'PROBE-A' },
+      ],
+      callModel: exactErrorChat,
+    });
+    expect(result.probed).toBe(1);
+    expect(result.skipped).toBe(1);
+    expect(result.models[0]).toMatchObject({
+      status: 'probed',
+      platform: 'nvidia',
+      modelId: 'probe-c',
+    });
+    expect(result.models[1].skipReason).toBe('known-window');
   });
 });
