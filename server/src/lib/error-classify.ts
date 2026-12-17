@@ -795,7 +795,7 @@ export function isKeyScopedFailure(err: any): boolean {
 // rather than trying it again with a sibling key. Distinct from a dead key —
 // validateKey returns false on 401/403, so the health checker disables genuinely
 // forbidden keys; a 403 reaching here is model-not-on-this-tier. See issue #256.
-const STANDALONE_403 = /(?<![\w.])403(?![\w.])/;
+export const STANDALONE_403 = /(?<![\w.])403(?![\w.])/;
 
 export function isModelAccessForbiddenError(err: any): boolean {
   let status = typeof err?.status === 'number' ? err.status : 0;

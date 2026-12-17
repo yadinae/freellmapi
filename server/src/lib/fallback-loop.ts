@@ -70,6 +70,7 @@ import {
   isMethodNotAllowedError,
   isHostConnectionError,
   isKeyScopedFailure,
+  STANDALONE_403,
 } from './error-classify.js';
 import { sanitizeProviderErrorMessage, summarizeAttemptError } from './error-redaction.js';
 import { benchForTools, clearToolRejections, noteToolRejection, toolCapabilityKey } from './tool-capability.js';
@@ -715,7 +716,26 @@ function applyRetryableRoutingSkips(route: RouteResult, err: any, state: Fallbac
  * a retry 413 must latch the size). Applies only the routing skips above.
  */
 export function recordRetryableFailureSkips(route: RouteResult, err: any, state: FallbackState): void {
-  applyRetryableRoutingSkips(route, err, state);
+  const routing = applyRetryableRoutingSkips(route, err, state);
+  // The helper's early exits (405 / provider rejection / context-too-large /
+  // output-cap) already applied their own learnings, exactly as the full
+  // function does — the tail below only runs when the full function would
+  // have reached it.
+  if (!routing.proceed) return;
+  // Round-3 P2-2: the durable learnings that live in the tail of the full
+  // function also apply to a retry error — a provider-quoted limit and a
+  // tool rejection on a wantsTools request. Cooldown, penalty, model
+  // failure window, streaks, and breaker counting stay out: the first
+  // failure's booking already covers this hop.
+  learnLimitFromError(route.modelDbId, err);
+  if (state.wantsTools === true && classifyAttemptError(err) === 'provider_bad_request') {
+    const tk = toolCapabilityKey(route.platform, route.modelId, route.endpointScope);
+    const seen = (state.toolRejects ??= new Set<string>());
+    if (!seen.has(tk)) {
+      seen.add(tk);
+      noteToolRejection(tk);
+    }
+  }
 }
 
 /**
@@ -893,11 +913,17 @@ function isUnauthorizedClassError(err: any): boolean {
   if (status === 401) return true;
   if (status !== 0) return false;
   const msg = (err?.message ?? '').toLowerCase();
-  // Round-2 P2-4: a status-less relay error that names a 403/forbidden is
-  // the 403 case, not a 401 — it keeps the sibling-key rotation instead of
-  // whole-row skipping via the message fallback.
-  if (msg.includes('403') || msg.includes('forbidden')) return false;
-  return msg.includes('401') || msg.includes('unauthorized') || msg.includes('authentication failed');
+  // Round-3 P2-4: a bare '403' substring also matches provider codes like
+  // 4030/14035, so use the word-boundary test from error-classify instead.
+  // A bare 'forbidden' with no 403 marker is not used either: it is
+  // ambiguous (a genuine 401 body can say 'Forbidden'), and the error
+  // already matched isKeyAuthError's key/401 markers to get here.
+  // Known limitation: a status-less 403 whose message carries no 403
+  // marker at all (bare 'unauthorized') is indistinguishable from a 401
+  // at this layer and still whole-row skips — only the relay's numeric
+  // status can tell them apart.
+  return !STANDALONE_403.test(msg)
+    && (msg.includes('401') || msg.includes('unauthorized') || msg.includes('authentication failed'));
 }
 
 export function recordAuthFailure(route: RouteResult, state: FallbackState, err?: any): void {
@@ -2238,7 +2264,10 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
         // whatever the retry does afterwards — a client abort mid-retry
         // returns without booking the retry's error, but the first
         // failure's bench is already in place. A disconnect DURING the
-        // pause returns before booking, so it books nothing. A retry that
+        // pause returns before booking, so it books nothing. The retry's
+        // error gets no second logFailure row either: the requests table
+        // counts one failure per hop (the first error); the trail still
+        // records the retry error. A retry that
         // throws is handled by the normal path below: only the retry
         // error's routing skips are applied on top of the first booking,
         // except a client abort (clean return) and a hedge abort (the wall
@@ -2341,7 +2370,19 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
           // before.
           let exempt: boolean;
           if (firstFailureBooked) {
-            recordRetryableFailureSkips(route, failure, hooks.state);
+            // Round-3 P2-1: a retry error that is itself an auth failure
+            // must go through recordAuthFailure — the dead key needs its
+            // bench and its immediate revalidation, which the skips-only
+            // call cannot give it. The skips-only call adds nothing for
+            // an auth error beyond skipKeys, which recordAuthFailure also
+            // adds, so it replaces it (a 401 whole-row skips in priority,
+            // a 403-invalid-key does not, per P2-5). Breaker counting
+            // stays single: exempt is still firstExempt below.
+            if (isKeyAuthError(failure)) {
+              recordAuthFailure(route, hooks.state, failure);
+            } else {
+              recordRetryableFailureSkips(route, failure, hooks.state);
+            }
             exempt = firstExempt;
           } else {
             exempt = recordRetryableFailure(route, failure, hooks.state);

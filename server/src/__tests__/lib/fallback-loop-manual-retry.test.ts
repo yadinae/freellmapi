@@ -24,6 +24,7 @@ import {
 } from '../../lib/fallback-loop.js';
 import { newHedgeAbortError } from '../../lib/error-classify.js';
 import { currentUpstreamWatch } from '../../lib/upstream-watch.js';
+import { isToolBenched, resetToolCapability } from '../../lib/tool-capability.js';
 import { getAllPenalties } from '../../services/router.js';
 import type { RouteResult } from '../../services/router.js';
 
@@ -76,6 +77,7 @@ beforeEach(() => {
   getDb().prepare('DELETE FROM rate_limit_cooldowns').run();
   resetEmptyCompletionStreaks();
   resetTruncationStreaks();
+  resetToolCapability();
   vi.useFakeTimers();
 });
 
@@ -298,6 +300,101 @@ describe('priority same-hop retry (Phase 7)', () => {
     expect(onExhausted).not.toHaveBeenCalled();
   });
 
+  it('revalidates the dead key when the retry fails with a 401 (P2-1 round 3)', async () => {
+    const routeA = fakeRoute({ strategy: 'priority' });
+    const routeB = fakeRoute({ strategy: 'priority' });
+    const state = newFallbackState();
+    let routed = 0;
+    const dispatch = vi.fn(async (r: RouteResult) => {
+      if (r.modelDbId === routeA.modelDbId) {
+        const count = dispatch.mock.calls.filter(c => (c[0] as RouteResult).modelDbId === routeA.modelDbId).length;
+        if (count === 1) throw err429();
+        throw Object.assign(new Error('API error 401: Unauthorized'), { status: 401 });
+      }
+      return 'done' as const;
+    });
+    const p = runFallbackLoop(hooksSkeleton({
+      state,
+      route: () => (routed++ === 0 ? routeA : routeB),
+      dispatch,
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(3000);
+    await p;
+    expect(dispatch.mock.calls.map(c => (c[0] as RouteResult).modelDbId)).toEqual([
+      routeA.modelDbId, routeA.modelDbId, routeB.modelDbId,
+    ]);
+    // The retry 401 goes through recordAuthFailure: the dead key is queued
+    // for immediate revalidation instead of waiting for the health cycle.
+    expect(mockCheckKeyHealth).toHaveBeenCalledTimes(1);
+    expect(mockCheckKeyHealth).toHaveBeenCalledWith(routeA.keyId);
+  });
+
+  it('learns a provider-quoted TPM limit from the retry 429 (P2-2 round 3)', async () => {
+    const routeA = fakeRoute({ strategy: 'priority' });
+    const routeB = fakeRoute({ strategy: 'priority' });
+    getDb().prepare(`
+      INSERT INTO models (id, platform, model_id, display_name, intelligence_rank, speed_rank, size_label, monthly_token_budget, enabled, supports_vision, supports_tools, context_window, tpm_limit)
+      VALUES (?, 'fake', 'fake-model', 'FAKE-MODEL', 3, 1, 'Large', '~50M', 1, 0, 1, NULL, 100000)
+    `).run(routeA.modelDbId);
+    const state = newFallbackState();
+    let routed = 0;
+    const dispatch = vi.fn(async (r: RouteResult) => {
+      if (r.modelDbId === routeA.modelDbId) {
+        const count = dispatch.mock.calls.filter(c => (c[0] as RouteResult).modelDbId === routeA.modelDbId).length;
+        if (count === 1) throw err429();
+        throw Object.assign(new Error('API error 429: TPM: Limit 30000'), { status: 429 });
+      }
+      return 'done' as const;
+    });
+    const p = runFallbackLoop(hooksSkeleton({
+      state,
+      route: () => (routed++ === 0 ? routeA : routeB),
+      dispatch,
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(3000);
+    await p;
+    expect(dispatch.mock.calls.map(c => (c[0] as RouteResult).modelDbId)).toEqual([
+      routeA.modelDbId, routeA.modelDbId, routeB.modelDbId,
+    ]);
+    const row = getDb().prepare('SELECT tpm_limit AS v FROM models WHERE id = ?').get(routeA.modelDbId) as { v: number };
+    expect(row.v).toBe(30000);
+    // Still a single booking for the hop: the retry 429 is not re-penalised.
+    const penalty = getAllPenalties().find(p => p.modelDbId === routeA.modelDbId);
+    expect(penalty?.count).toBe(1);
+    expect(penalty?.penalty).toBe(3);
+  });
+
+  it('notes a tool rejection from the retry 400 on a wantsTools request (P2-2 round 3)', async () => {
+    const routeA = fakeRoute({ strategy: 'priority' });
+    const routeB = fakeRoute({ strategy: 'priority' });
+    // One retry error notes once; three requests accumulate to the bench
+    // threshold (TOOL_REJECTION_LIMIT = 3).
+    for (let i = 0; i < 3; i++) {
+      const state = newFallbackState();
+      state.wantsTools = true;
+      let routed = 0;
+      const dispatch = vi.fn(async (r: RouteResult) => {
+        if (r.modelDbId === routeA.modelDbId) {
+          const count = dispatch.mock.calls.filter(c => (c[0] as RouteResult).modelDbId === routeA.modelDbId).length;
+          if (count === 1) throw err429();
+          throw Object.assign(new Error('API error 400: tools not supported'), { status: 400 });
+        }
+        return 'done' as const;
+      });
+      const p = runFallbackLoop(hooksSkeleton({
+        state,
+        route: () => (routed++ === 0 ? routeA : routeB),
+        dispatch,
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(3000);
+      await p;
+    }
+    expect(isToolBenched('fake', 'fake-model', undefined)).toBe(true);
+  });
+
   it('books the first failure when the retry fails with a different error (P2-1)', async () => {
     // First error 429, retry error 503: the hop must be booked as the 429
     // (whole-row skip + the heavier 429 penalty, counted once) — not as
@@ -509,5 +606,17 @@ describe('priority whole-row skip on 429/401 (Phase 7)', () => {
     const state = newFallbackState();
     recordAuthFailure(route, state, new Error('401 Unauthorized'));
     expect(state.skipModels.has(route.modelDbId)).toBe(true);
+  });
+
+  it('recordAuthFailure does not treat provider codes 4030/14035 as HTTP 403 (P2-4 round 3)', () => {
+    // STANDALONE_403 is word-bounded: a provider error code that merely
+    // contains '403' (4030, 14035) must not flip the message into the 403
+    // case, or a genuine 401 would lose its whole-row skip.
+    for (const message of ['Provider code 4030: unauthorized', 'Error 14035: unauthorized']) {
+      const route = fakeRoute({ strategy: 'priority' });
+      const state = newFallbackState();
+      recordAuthFailure(route, state, new Error(message));
+      expect(state.skipModels.has(route.modelDbId)).toBe(true);
+    }
   });
 });
