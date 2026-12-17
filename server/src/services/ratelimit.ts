@@ -1799,19 +1799,37 @@ const CONTEXT_WINDOW_PATTERNS: RegExp[] = [
   /prompt is too long:\s*[\d,]+\s*tokens\s*>\s*([\d,]+)\s*maximum/i,
   // Google: "exceeds the maximum number of tokens allowed (1048576)"
   /exceeds the maximum number of tokens allowed\s*\(([\d,]+)\)/i,
+  // Cloudflare (Workers AI, OpenLLM 2026-12-14 pilot round 4): "exceeded this
+  // model context window limit (24000)". The number after "limit" is the
+  // window; the token count earlier in the same message (32794) and the HTTP
+  // status (413) are never read, because the match is anchored on the
+  // "context window limit" phrase. Appended, not prepended: none of the four
+  // patterns above matches the Cloudflare text, so position is
+  // behaviour-neutral for it, and appending preserves every existing match.
+  /context\s+window\s+limit\s*(?:of|is|:)?\s*\(?\s*([\d,]+)/i,
 ];
 // A window below this is almost certainly a misread, and a wrong low value
 // would size the model out of nearly every request until the next catalog sync.
 export const MIN_LEARNED_CONTEXT_WINDOW = 1024;
+
+// Provenance of a stored context_window (OpenLLM r25, ported 2026-12-17).
+// 'documented' is stamped by the documented backfill / catalog sync onto
+// vendor-documented values; 'error-exact' / 'error-approx' are written by
+// learnContextWindowFromError alongside the window it learns (the probe
+// reports the same two values as its ladder conclusion source). NULL =
+// the value predates provenance tracking.
+export type ContextWindowSource = 'documented' | 'error-exact' | 'error-approx';
 
 // Share of a refused request's size recorded as the window when the provider
 // names none. Below 1 so the next request of the same size is sized out too,
 // even though the token estimate is approximate.
 const UNKNOWN_WINDOW_FRACTION = 0.9;
 // Per-minute / per-day wording marks a throughput ceiling, not a window.
-const THROUGHPUT_REJECTION = /per (minute|day)|\btp[md]\b|rate.?limit/i;
+// So does a bare 429 / "Too Many Requests" text when the status is lost
+// (OpenLLM pilot: a 429 must never become a window via the 0.9x fallback).
+const THROUGHPUT_REJECTION = /per (minute|day)|\btp[md]\b|rate.?limit|too many requests|\b429\b/i;
 
-function windowFromRefusedSize(message: string | undefined | null, requestTokens: number | undefined): number | null {
+export function windowFromRefusedSize(message: string | undefined | null, requestTokens: number | undefined): number | null {
   if (requestTokens == null || !Number.isFinite(requestTokens)) return null;
   if (message && THROUGHPUT_REJECTION.test(message)) return null;
   const window = Math.floor(requestTokens * UNKNOWN_WINDOW_FRACTION);
@@ -1838,6 +1856,11 @@ export function parseProviderContextWindow(message: string | undefined | null): 
  * then size the model out of prompts it cannot hold before they dispatch.
  * Returns the learned window when the row changed, else null.
  *
+ * The provenance rides the same UPDATE as the window, so it only changes
+ * when the window does: a row the guard keeps (stored window lower) keeps
+ * its old provenance too. 'error-exact' when a pattern named the window,
+ * 'error-approx' when it fell back to 0.9x the refused size.
+ *
  * When the rejection names no window (BazaarLink: "This request is too large
  * for a free tier", #1717) but the caller knows the size of the request that
  * was refused, the window is learned as UNKNOWN_WINDOW_FRACTION of that size:
@@ -1851,12 +1874,14 @@ export function learnContextWindowFromError(
   err: { message?: string },
   requestTokens?: number,
 ): number | null {
-  const window = parseProviderContextWindow(err?.message) ?? windowFromRefusedSize(err?.message, requestTokens);
+  const exact = parseProviderContextWindow(err?.message);
+  const window = exact ?? windowFromRefusedSize(err?.message, requestTokens);
   if (window == null) return null;
+  const source: ContextWindowSource = exact != null ? 'error-exact' : 'error-approx';
   const result = withDb(db =>
     db.prepare(
-      'UPDATE models SET context_window = ? WHERE id = ? AND (context_window IS NULL OR context_window > ?)',
-    ).run(window, modelDbId, window),
+      'UPDATE models SET context_window = ?, context_window_source = ? WHERE id = ? AND (context_window IS NULL OR context_window > ?)',
+    ).run(window, source, modelDbId, window),
   );
   return result && result.changes > 0 ? window : null;
 }

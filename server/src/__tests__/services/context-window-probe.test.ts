@@ -1,0 +1,231 @@
+import { describe, it, expect, beforeAll } from 'vitest';
+import { initDb, getDb } from '../../db/index.js';
+import {
+  buildProbePrompt,
+  estimateProbeTokens,
+  classifyFailedStep,
+  isRateLimitedOutcome,
+  isTimeoutOutcome,
+  probeModelLadder,
+  runContextWindowProbe,
+  type ProbeStepCall,
+} from '../../services/context-window-probe.js';
+
+describe('buildProbePrompt', () => {
+  it('sizes the filler to the target and ends with the marker instruction', () => {
+    const prompt = buildProbePrompt(32768, 'PROBE-MARK-abc');
+    expect(estimateProbeTokens(prompt)).toBe(32768);
+    expect(prompt.endsWith('Reply with exactly this marker and nothing else: PROBE-MARK-abc')).toBe(true);
+  });
+});
+
+describe('classifyFailedStep', () => {
+  it('returns the exact window from the Cloudflare pattern', () => {
+    expect(classifyFailedStep('exceeded this model context window limit (24000)', 32768)).toEqual({
+      source: 'error-exact',
+      window: 24000,
+    });
+  });
+
+  it('falls back to 0.9x the refused size on length wording with no named window', () => {
+    expect(classifyFailedStep('prompt too long, please shorten it', 65536)).toEqual({
+      source: 'error-approx',
+      window: 58982,
+    });
+  });
+
+  it('falls back to 0.9x after a confirmed rung even without length wording', () => {
+    expect(classifyFailedStep('something went wrong', 65536, true)).toEqual({
+      source: 'error-approx',
+      window: 58982,
+    });
+  });
+
+  it('never turns a 429, quota, auth or not-found error into a window', () => {
+    expect(classifyFailedStep('API error 429: Too Many Requests', 65536, true)).toBeNull();
+    expect(classifyFailedStep('insufficient credits', 65536, true)).toBeNull();
+    expect(classifyFailedStep('model not found', 65536, true)).toBeNull();
+    expect(classifyFailedStep('invalid api key', 65536, true)).toBeNull();
+  });
+
+  it('refuses the fallback without length wording and without a confirmed rung', () => {
+    expect(classifyFailedStep('something went wrong', 65536)).toBeNull();
+  });
+});
+
+describe('isRateLimitedOutcome / isTimeoutOutcome', () => {
+  it('treats a bare 429 text as rate-limited', () => {
+    expect(isRateLimitedOutcome({ error: 'Too Many Requests' })).toBe(true);
+    expect(isRateLimitedOutcome({ httpStatus: 429 })).toBe(true);
+    expect(isRateLimitedOutcome({ httpStatus: 400, error: 'bad request' })).toBe(false);
+  });
+
+  it('treats timeouts as timeouts', () => {
+    expect(isTimeoutOutcome({ error: 'request timed out' })).toBe(true);
+    expect(isTimeoutOutcome({ httpStatus: 408 })).toBe(true);
+    expect(isTimeoutOutcome({ error: 'bad request' })).toBe(false);
+  });
+});
+
+function markerChat(okAt: number[], failAt?: { size: number; error: string; httpStatus?: number }): (prompt: string) => Promise<ProbeStepCall> {
+  return async (prompt: string) => {
+    const marker = prompt.match(/PROBE-MARK-[0-9a-f]+/)?.[0] ?? '';
+    const size = estimateProbeTokens(prompt);
+    if (failAt && size >= failAt.size) {
+      return { ok: false, latencyMs: 10, httpStatus: failAt.httpStatus, error: failAt.error };
+    }
+    if (okAt.includes(size)) return { ok: true, latencyMs: 10, text: marker };
+    return { ok: true, latencyMs: 10, text: 'some other reply' };
+  };
+}
+
+describe('probeModelLadder', () => {
+  it('concludes an exact window from the first rejection after a confirmed rung', async () => {
+    const result = await probeModelLadder({
+      platform: 'nvidia',
+      modelId: 'm',
+      chat: markerChat([32768], { size: 65536, error: 'exceeded this model context window limit (49152)' }),
+    });
+    expect(result.conclusion).toBe('window');
+    expect(result.window).toBe(49152);
+    expect(result.source).toBe('error-exact');
+    expect(result.lowerBoundTokens).toBe(32768);
+    expect(result.steps).toHaveLength(2);
+  });
+
+  it('concludes above-cap when every rung echoes its marker', async () => {
+    const result = await probeModelLadder({
+      platform: 'nvidia',
+      modelId: 'm',
+      chat: markerChat([32768, 65536, 131072, 262144]),
+    });
+    expect(result.conclusion).toBe('above-cap');
+    expect(result.lowerBoundTokens).toBe(262144);
+    expect(result.steps).toHaveLength(4);
+  });
+
+  it('is inconclusive when a rung does not echo its marker', async () => {
+    const result = await probeModelLadder({
+      platform: 'nvidia',
+      modelId: 'm',
+      chat: async () => ({ ok: true, latencyMs: 10, text: 'a continuation of the filler prose...' }),
+    });
+    expect(result.conclusion).toBe('inconclusive');
+    expect(result.reason).toBe('marker-not-returned');
+    expect(result.lowerBoundTokens).toBeNull();
+  });
+
+  it('stops the platform on a 429', async () => {
+    const result = await probeModelLadder({
+      platform: 'nvidia',
+      modelId: 'm',
+      chat: markerChat([32768], { size: 65536, error: 'Too Many Requests', httpStatus: 429 }),
+    });
+    expect(result.conclusion).toBe('rate-limited');
+    expect(result.stopPlatform).toBe(true);
+  });
+
+  it('is inconclusive on an error with no window information', async () => {
+    const result = await probeModelLadder({
+      platform: 'nvidia',
+      modelId: 'm',
+      chat: markerChat([32768], { size: 65536, error: 'model not found' }),
+    });
+    expect(result.conclusion).toBe('inconclusive');
+    expect(result.reason).toBe('no-window-info');
+  });
+
+  it('is inconclusive on a timeout', async () => {
+    const result = await probeModelLadder({
+      platform: 'nvidia',
+      modelId: 'm',
+      chat: markerChat([32768], { size: 65536, error: 'request timed out' }),
+    });
+    expect(result.conclusion).toBe('inconclusive');
+    expect(result.reason).toBe('timeout');
+  });
+});
+
+describe('runContextWindowProbe', () => {
+  beforeAll(() => {
+    process.env.ENCRYPTION_KEY = '0'.repeat(64);
+    initDb(':memory:');
+    const db = getDb();
+    const insert = db.prepare(
+      `INSERT INTO models (platform, model_id, display_name, intelligence_rank, speed_rank, context_window, paid_input_per_m, enabled)
+       VALUES (?, ?, 'M', 50, 50, ?, ?, 1)`,
+    );
+    insert.run('nvidia', 'probe-a', null, null);
+    insert.run('nvidia', 'probe-b', 131072, null);
+    // Toolcall-decision id: the non-chat-kind guard's signal (upstream has
+    // no models.kind column).
+    insert.run('openrouter', 'scaledown/toolcall:free', null, null);
+    insert.run('nvidia', 'probe-d', null, 0.01);
+  });
+
+  const exactErrorChat = async (_platform: string, _modelId: string, _id: number, prompt: string): Promise<ProbeStepCall> => {
+    const marker = prompt.match(/PROBE-MARK-[0-9a-f]+/)?.[0] ?? '';
+    const size = estimateProbeTokens(prompt);
+    if (size >= 65536) {
+      return { ok: false, latencyMs: 10, error: 'exceeded this model context window limit (49152)' };
+    }
+    return { ok: true, latencyMs: 10, text: marker };
+  };
+
+  it('dryRun reports what would be written and writes nothing', async () => {
+    const result = await runContextWindowProbe({
+      dryRun: true,
+      models: [
+        { platform: 'nvidia', modelId: 'probe-a' },
+        { platform: 'nvidia', modelId: 'probe-b' },
+        { platform: 'openrouter', modelId: 'scaledown/toolcall:free' },
+        { platform: 'nvidia', modelId: 'probe-d' },
+        { platform: 'nvidia', modelId: 'probe-missing' },
+      ],
+      callModel: exactErrorChat,
+    });
+    expect(result.dryRun).toBe(true);
+    expect(result.probed).toBe(1);
+    expect(result.skipped).toBe(4);
+    expect(result.written).toBe(0);
+    const [a, b, c, d, missing] = result.models;
+    expect(a.status).toBe('probed');
+    expect(a.conclusion).toBe('window');
+    expect(a.window).toBe(49152);
+    expect(a.wouldWrite).toBe(49152);
+    expect(b.skipReason).toBe('known-window');
+    expect(c.skipReason).toBe('non-chat-kind');
+    expect(d.skipReason).toBe('paid-pricing');
+    expect(missing.skipReason).toBe('not-in-catalog');
+    const row = getDb().prepare('SELECT context_window FROM models WHERE model_id = ?').get('probe-a') as { context_window: number | null };
+    expect(row.context_window).toBeNull();
+  });
+
+  it('a real run writes the concluded window with error-exact provenance', async () => {
+    const result = await runContextWindowProbe({
+      dryRun: false,
+      models: [{ platform: 'nvidia', modelId: 'probe-a' }],
+      callModel: exactErrorChat,
+    });
+    expect(result.written).toBe(1);
+    expect(result.models[0].written).toBe(49152);
+    const row = getDb().prepare('SELECT context_window, context_window_source FROM models WHERE model_id = ?').get('probe-a') as {
+      context_window: number | null;
+      context_window_source: string | null;
+    };
+    expect(row).toEqual({ context_window: 49152, context_window_source: 'error-exact' });
+  });
+
+  it('force probes a known row but never writes over it', async () => {
+    const result = await runContextWindowProbe({
+      dryRun: false,
+      force: true,
+      models: [{ platform: 'nvidia', modelId: 'probe-b' }],
+      callModel: exactErrorChat,
+    });
+    expect(result.models[0].status).toBe('probed');
+    expect(result.models[0].writeSkipped).toBe('known-window');
+    const row = getDb().prepare('SELECT context_window FROM models WHERE model_id = ?').get('probe-b') as { context_window: number | null };
+    expect(row.context_window).toBe(131072);
+  });
+});

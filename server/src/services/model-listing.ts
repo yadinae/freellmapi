@@ -5,6 +5,7 @@ import { CONTEXT_WINDOW_SAFETY_FACTOR, hasUsableKeyForModel, resolveRoutingChain
 import { retiredUpstreamSwitchedOffSql } from './model-state.js';
 import { getActiveProfileId } from './profile-models.js';
 import { passesContextWindowFloor } from '../lib/min-context-window.js';
+import type { ContextWindowSource } from './ratelimit.js';
 
 // Shared catalog-listing logic behind both the OpenAI `GET /v1/models` and the
 // Anthropic `GET /v1/models` endpoints, so the two wire formats list the exact
@@ -18,6 +19,11 @@ export interface NormalizedModel {
   available: number;
   enabled: number;
   contextWindow: number | null;
+  // Where the advertised window came from (the provenance of the member
+  // row that provided it; null = predates provenance tracking). Lets a
+  // caller tell a vendor-documented window from a provider-error
+  // measurement without another query.
+  contextWindowSource: ContextWindowSource | null;
   intel: number;
   // Platforms that can serve this entry (group members under unify, a single
   // platform otherwise) + tool capability — feeds /v1/models
@@ -229,9 +235,9 @@ export function buildModelListing(): ModelListing {
     // context keyed by db id, then aggregate over each group's routable
     // members. A disabled member is invisible to the router's group pin, so it
     // must not lend the entry its window, capabilities or readiness either.
-    type AvailRow = { id: number; platform: string; intelligence_rank: number; context_window: number | null; enabled: number; available: number; supports_tools: number; supports_vision: number };
+    type AvailRow = { id: number; platform: string; intelligence_rank: number; context_window: number | null; context_window_source: ContextWindowSource | null; enabled: number; available: number; supports_tools: number; supports_vision: number };
     const rows = db.prepare(`
-      SELECT m.id, m.platform, m.intelligence_rank, m.context_window, m.supports_tools, m.supports_vision,
+      SELECT m.id, m.platform, m.intelligence_rank, m.context_window, m.context_window_source, m.supports_tools, m.supports_vision,
              m.enabled AS enabled, ${availableExpr} AS available
       FROM models m
       WHERE ${routable}
@@ -242,13 +248,20 @@ export function buildModelListing(): ModelListing {
       const infos = g.members.map(m => byId.get(m.model_db_id)).filter(Boolean) as AvailRow[];
       if (infos.length === 0) continue; // every member disabled or retired: nothing to route to
       const available = infos.some(i => i.available === 1) ? 1 : 0;
+      const servable = servableContextWindow(infos.map(i => i.context_window));
+      // The source of the member that provided the advertised (median)
+      // window; null when the window itself is unknown.
+      const sourceRow = servable == null
+        ? undefined
+        : infos.find(i => i.context_window === servable);
       allListed.push({
         id: g.canonicalId,
         name: g.groupLabel,
         ownedBy: 'freellmapi',
         available,
         enabled: 1,
-        contextWindow: advertisedContextWindow(servableContextWindow(infos.map(i => i.context_window))),
+        contextWindow: advertisedContextWindow(servable),
+        contextWindowSource: sourceRow?.context_window_source ?? null,
         intel: Math.min(...infos.map(i => i.intelligence_rank)),
         platforms: [...new Set(infos.map(i => i.platform))],
         supportsTools: infos.some(i => i.supports_tools === 1),
@@ -263,9 +276,9 @@ export function buildModelListing(): ModelListing {
     // Unify OFF: one entry per model_id (dedup picks the available, smartest
     // representative row among the routable ones).
     const models = db.prepare(`
-      SELECT platform, model_id, display_name, context_window, enabled, available, intelligence_rank, id, supports_tools, supports_vision
+      SELECT platform, model_id, display_name, context_window, context_window_source, enabled, available, intelligence_rank, id, supports_tools, supports_vision
       FROM (
-        SELECT m.platform, m.model_id, m.display_name, m.context_window, m.intelligence_rank, m.id, m.supports_tools, m.supports_vision,
+        SELECT m.platform, m.model_id, m.display_name, m.context_window, m.context_window_source, m.intelligence_rank, m.id, m.supports_tools, m.supports_vision,
                m.enabled AS enabled,
                ${availableExpr} AS available,
                ROW_NUMBER() OVER (
@@ -276,10 +289,11 @@ export function buildModelListing(): ModelListing {
         WHERE ${routable}
       )
       WHERE rn = 1
-    `).all() as (ModelListRow & { intelligence_rank: number; id: number; supports_tools: number; supports_vision: number })[];
+    `).all() as (ModelListRow & { intelligence_rank: number; id: number; supports_tools: number; supports_vision: number; context_window_source: ContextWindowSource | null })[];
     allListed = models.map(m => ({
       id: m.model_id, name: m.display_name, ownedBy: m.platform,
       available: m.available, enabled: m.enabled, contextWindow: advertisedContextWindow(m.context_window),
+      contextWindowSource: m.context_window_source ?? null,
       intel: m.intelligence_rank,
       platforms: [m.platform],
       supportsTools: m.supports_tools === 1,

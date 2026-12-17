@@ -22,6 +22,7 @@ import {
 import { ensureAllModelsInProfiles } from './profile-models.js';
 import { applyKeylessDefaults } from './keyless-defaults.js';
 import { resolveCatalogCapabilities } from '../lib/model-capabilities.js';
+import { documentedContextWindow } from '../lib/documented-context-windows.js';
 
 // Generative-media modalities are routed into the separate media_models table
 // (see services/media.ts), never into the chat `models` table.
@@ -560,7 +561,7 @@ function applyCatalogInner(db: Db, catalog: Catalog): NonNullable<SyncResult['co
   // transaction returns, so they cannot change underneath the loop.
   const newEvidence = catalogBringsNewEvidence(catalog);
 
-  const selectModel = db.prepare('SELECT id, enabled, source FROM models WHERE platform = ? AND model_id = ?');
+  const selectModel = db.prepare('SELECT id, enabled, source, context_window_source FROM models WHERE platform = ? AND model_id = ?');
   const updateModel = db.prepare(`
     UPDATE models SET
       display_name = @displayName, intelligence_rank = @intelligenceRank, speed_rank = @speedRank,
@@ -694,7 +695,7 @@ function applyCatalogInner(db: Db, catalog: Catalog): NonNullable<SyncResult['co
       inCatalog.add(`${m.platform}:${m.modelId}`);
 
       const row = selectModel.get(m.platform, m.modelId) as
-        | { id: number; enabled: number; source: string }
+        | { id: number; enabled: number; source: string; context_window_source: string | null }
         | undefined;
       // Collision rule: if the user hand-added a model and the catalog later
       // ships the same platform:model_id, the user row wins — the catalog
@@ -718,7 +719,21 @@ function applyCatalogInner(db: Db, catalog: Catalog): NonNullable<SyncResult['co
         tpm: m.limits.tpm,
         tpd: m.limits.tpd,
         monthlyTokenBudget: m.monthlyTokenBudget,
-        contextWindow: m.contextWindow,
+        // A vendor-documented served window outranks the feed's value for
+        // the same (platform, model): the feed carries platform stamps
+        // (nvidia 8192, cloudflare 131072) that the documented table
+        // corrects, and without this the next sync would undo the
+        // documented backfill. The override never touches a row whose
+        // window was learned from a provider error (source 'error-exact'
+        // / 'error-approx') — the live measurement outranks the document,
+        // same guard as the documented backfill. The sync does not stamp
+        // context_window_source; the source backfill labels these rows
+        // 'documented' afterwards.
+        contextWindow:
+          row?.context_window_source === 'error-exact' ||
+          row?.context_window_source === 'error-approx'
+            ? m.contextWindow
+            : (documentedContextWindow(m.platform, m.modelId) ?? m.contextWindow),
         ...resolveCatalogCapabilities(m),
       };
       if (row) {

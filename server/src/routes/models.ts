@@ -20,6 +20,9 @@ import { endpointScopeForBaseUrl, endpointScopeOfKey, qualifiedModelMemberId } f
 import { clearCustomModelTombstone, recordCustomModelTombstone } from '../services/custom-model-tombstone.js';
 import { customModelSeed } from '../services/custom-model-seed.js';
 import { routePinnedModel, diagnosePinnedModelUnavailable, failureAttributionFor } from '../services/router.js';
+import { runDocumentedContextWindowBackfill } from '../services/documented-context-window-backfill.js';
+import { runContextWindowSourceBackfill } from '../services/context-window-source-backfill.js';
+import { runContextWindowProbe, PROBE_CAP_TOKENS_DEFAULT } from '../services/context-window-probe.js';
 import { logRequest } from '../lib/request-log.js';
 import { proxyFetch, withKeyProxy, withModelEgress } from '../lib/proxy.js';
 import { resolveModelEgressInput, setModelEgress } from '../services/model-egress.js';
@@ -570,6 +573,72 @@ modelsRouter.post('/:id/test', async (req: Request, res: Response) => {
     route.release?.();
   }
 
+});
+
+// Context-window backfills + probe (Phase 3, OpenLLM #304/#310–#314).
+// All three are manual triggers, never migrations; dryRun defaults to
+// true, so a bare POST only counts and lists — writes need an explicit
+// { dryRun: false }. Dashboard-session gated like every other /api route
+// (requireAuth at the mount in app.ts); the unified /v1 key does not open
+// them. Run the documented backfill before the source backfill — order
+// matters (see the service files).
+
+const backfillBodySchema = z.object({
+  dryRun: z.boolean().optional(),
+}).strict();
+
+modelsRouter.post('/context-window-backfill', (req: Request, res: Response) => {
+  const parsed = backfillBodySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: { message: parsed.error.issues.map(e => e.message).join(', ') } });
+    return;
+  }
+  try {
+    res.json(runDocumentedContextWindowBackfill({ dryRun: parsed.data.dryRun ?? true }));
+  } catch (e) {
+    res.status(500).json({ error: { message: e instanceof Error ? e.message : String(e) } });
+  }
+});
+
+modelsRouter.post('/context-window-source-backfill', (req: Request, res: Response) => {
+  const parsed = backfillBodySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: { message: parsed.error.issues.map(e => e.message).join(', ') } });
+    return;
+  }
+  try {
+    res.json(runContextWindowSourceBackfill({ dryRun: parsed.data.dryRun ?? true }));
+  } catch (e) {
+    res.status(500).json({ error: { message: e instanceof Error ? e.message : String(e) } });
+  }
+});
+
+const probeBodySchema = z.object({
+  dryRun: z.boolean().optional(),
+  models: z.array(z.object({
+    platform: z.string().min(1).max(50),
+    modelId: z.string().min(1).max(200),
+  }).strict()).min(1).max(50),
+  maxTokens: z.number().int().positive().max(PROBE_CAP_TOKENS_DEFAULT).optional(),
+  force: z.boolean().optional(),
+}).strict();
+
+modelsRouter.post('/context-window-probe', async (req: Request, res: Response) => {
+  const parsed = probeBodySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: { message: parsed.error.issues.map(e => e.message).join(', ') } });
+    return;
+  }
+  try {
+    res.json(await runContextWindowProbe({
+      dryRun: parsed.data.dryRun ?? true,
+      models: parsed.data.models,
+      maxTokens: parsed.data.maxTokens,
+      force: parsed.data.force ?? false,
+    }));
+  } catch (e) {
+    res.status(500).json({ error: { message: e instanceof Error ? e.message : String(e) } });
+  }
 });
 
 // List all models with availability info

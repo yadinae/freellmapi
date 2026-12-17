@@ -588,6 +588,10 @@ function buildCatalogEntries(filters: {
       name: m.name,
       context_window: m.contextWindow,
       context_length: m.contextWindow,
+      // Provenance of the advertised window: 'documented' (vendor page),
+      // 'error-exact' / 'error-approx' (learned from a provider rejection),
+      // null = predates provenance tracking.
+      context_window_source: m.contextWindowSource,
       // Non-standard but additive: OpenAI clients ignore unknown fields.
       available: m.available === 1,
       unavailable_reason: m.available === 1 ? null : (m.enabled === 1 ? 'no_key' : 'disabled'),

@@ -28,6 +28,14 @@ describe('parseProviderContextWindow', () => {
     expect(parseProviderContextWindow('maximum context length is 262,144 tokens')).toBe(262144);
   });
 
+  it('parses the Cloudflare wording (5th pattern, OpenLLM pilot round 4)', () => {
+    expect(parseProviderContextWindow('exceeded this model context window limit (24000)')).toBe(24000);
+  });
+
+  it('reads the number after "limit", never the token count earlier in the Cloudflare body', () => {
+    expect(parseProviderContextWindow('Request with 32794 tokens exceeded this model context window limit (24000). HTTP 413.')).toBe(24000);
+  });
+
   it('never reads the requested size or a TPM limit as the window', () => {
     expect(parseProviderContextWindow('you requested about 404225 tokens (396033 of text input, 8192 in the output)')).toBeNull();
     expect(parseProviderContextWindow('Request too large for model on tokens per minute (TPM): Limit 30000, Requested 33476')).toBeNull();
@@ -60,12 +68,20 @@ describe('learnContextWindowFromError (persistence)', () => {
   }
   const windowOf = (id: number) =>
     (getDb().prepare('SELECT context_window FROM models WHERE id = ?').get(id) as { context_window: number | null }).context_window;
+  const sourceOf = (id: number) =>
+    (getDb().prepare('SELECT context_window_source FROM models WHERE id = ?').get(id) as { context_window_source: string | null }).context_window_source;
   const tooLong = { message: "This endpoint's maximum context length is 262144 tokens. However, you requested about 404225 tokens." };
 
   it('lowers a catalog window the endpoint does not honor', () => {
     const id = insertModel(1_000_000);
     expect(learnContextWindowFromError(id, tooLong)).toBe(262144);
     expect(windowOf(id)).toBe(262144);
+  });
+
+  it('stamps error-exact provenance when a pattern names the window', () => {
+    const id = insertModel(1_000_000);
+    learnContextWindowFromError(id, tooLong);
+    expect(sourceOf(id)).toBe('error-exact');
   });
 
   it('fills an unknown window', () => {
@@ -78,6 +94,12 @@ describe('learnContextWindowFromError (persistence)', () => {
     const id = insertModel(131072);
     expect(learnContextWindowFromError(id, tooLong)).toBeNull();
     expect(windowOf(id)).toBe(131072);
+  });
+
+  it('keeps the old provenance when the guard keeps the row', () => {
+    const id = insertModel(131072);
+    learnContextWindowFromError(id, tooLong);
+    expect(sourceOf(id)).toBeNull();
   });
 
   it('is a no-op for an error that names no window', () => {
@@ -102,12 +124,26 @@ describe('learnContextWindowFromError with the refused request size (#1717)', ()
   }
   const windowOf = (id: number) =>
     (getDb().prepare('SELECT context_window FROM models WHERE id = ?').get(id) as { context_window: number | null }).context_window;
+  const sourceOf = (id: number) =>
+    (getDb().prepare('SELECT context_window_source FROM models WHERE id = ?').get(id) as { context_window_source: string | null }).context_window_source;
   const freeTier = { message: 'BazaarLink API error 400: This request is too large for a free tier' };
 
   it('learns a ceiling below the refused size when the provider names no window', () => {
     const id = insertModel(1_048_576);
     expect(learnContextWindowFromError(id, freeTier, 500_000)).toBe(450_000);
     expect(windowOf(id)).toBe(450_000);
+  });
+
+  it('stamps error-approx provenance on the 0.9x fallback', () => {
+    const id = insertModel(1_048_576);
+    learnContextWindowFromError(id, freeTier, 500_000);
+    expect(sourceOf(id)).toBe('error-approx');
+  });
+
+  it('never turns a bare 429 into a window', () => {
+    const id = insertModel(1_048_576);
+    expect(learnContextWindowFromError(id, { message: 'API error 429: Too Many Requests' }, 500_000)).toBeNull();
+    expect(windowOf(id)).toBe(1_048_576);
   });
 
   it('only ever lowers the window', () => {
