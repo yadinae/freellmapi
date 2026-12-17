@@ -720,13 +720,26 @@ export function recordRetryableFailureSkips(route: RouteResult, err: any, state:
   // The helper's early exits (405 / provider rejection / context-too-large /
   // output-cap) already applied their own learnings, exactly as the full
   // function does — the tail below only runs when the full function would
-  // have reached it.
+  // have reached it (same proceed gate).
   if (!routing.proceed) return;
   // Round-3 P2-2: the durable learnings that live in the tail of the full
   // function also apply to a retry error — a provider-quoted limit and a
   // tool rejection on a wantsTools request. Cooldown, penalty, model
   // failure window, streaks, and breaker counting stay out: the first
   // failure's booking already covers this hop.
+  // Round-4 P2 (accepted divergences, pre-existing round-2 design — the
+  // skips path is not a full replica of recordRetryableFailure):
+  // - a retry error with skipBench=true is not run through
+  //   consumeSkipBenchExemption, so it can count toward the breaker where
+  //   the full function would exempt it (needs first error transient +
+  //   retry empty completion with skipBench on the same hop);
+  // - a retry truncated-stream error does not advance truncationStreaks;
+  // - a retry suspended-account verdict gets no skipPlatforms (the
+  //   provider-level branch only fires on 5xx/degraded shapes).
+  // Each needs the retry error to carry that specific shape on top of an
+  // already-retried hop; the first failure's booking still stands, and
+  // the next request re-books normally. Fixing them means routing the
+  // retry error through the same gates — deferred, not forgotten.
   learnLimitFromError(route.modelDbId, err);
   if (state.wantsTools === true && classifyAttemptError(err) === 'provider_bad_request') {
     const tk = toolCapabilityKey(route.platform, route.modelId, route.endpointScope);
