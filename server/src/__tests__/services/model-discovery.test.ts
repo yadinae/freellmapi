@@ -437,8 +437,64 @@ describe('non-chat kind inferred from the model id (#1051)', () => {
     }
   });
 
+  it('classifies the Phase 6 dry-run leaks: image-edit, embedqa, retriever, clip, gliner', () => {
+    // 2026-12-17 dry-run: these 8 shipped as chat and would 404 forever.
+    expect(kindOf('Qwen/Qwen-Image-Edit')).toBe('image');
+    expect(kindOf('MusePublic/Qwen-Image-Edit')).toBe('image');
+    expect(kindOf('nvidia/llama-3.2-nv-embedqa-1b-v1')).toBe('embedding');
+    expect(kindOf('nvidia/nv-embedqa-mistral-7b-v2')).toBe('embedding');
+    expect(kindOf('nvidia/llama-3.2-nemoretriever-1b-vlm-embed-v1')).toBe('embedding');
+    expect(kindOf('nvidia/nvclip')).toBe('embedding');
+    expect(kindOf('fastino/gliner2-pii')).toBe('embedding');
+  });
+
+  it('does not read clip out of eclipse, or image-edit out of a VL id', () => {
+    expect(kindOf('eclipse-7b')).toBeUndefined();
+    expect(kindOf('Qwen/Qwen2.5-VL-72B-Instruct')).toBeUndefined();
+  });
+
   it("ignores OpenAI's uninformative object:'model'", () => {
     const [m] = parseModelCatalog({ data: [{ id: 'gpt-x', object: 'model' }] });
     expect(m.kind).toBeUndefined();
+  });
+});
+
+// Phase 6: router/aggregator/decision endpoints are flagged, not chat models.
+// The flag is what autoRegistrable skips on; the dashboard Fetch flow still
+// lists them for an explicit pick.
+describe('router endpoints flagged on the discovered model (Phase 6)', () => {
+  const routerOf = (id: string) => parseModelCatalog({ data: [{ id }] })[0]!.router;
+
+  it('flags the dry-run router ids', () => {
+    for (const id of [
+      'openrouter/auto',
+      'openrouter/auto-beta',
+      'openrouter/auto-code',
+      'openrouter/fusion',
+      'openrouter/pareto-code',
+      'kilo-auto/balanced',
+      'kilo-auto/efficient',
+      'kilo-auto/frontier',
+      'nvidia/switchyard',
+      'typesafe/jev-router',
+      'recursive/flint-v1.1',
+      'perplexity-ai/pplx-decider-v1.3',
+      'scaledown/toolcall',
+      'scaledown/toolcall-fast:free',
+    ]) {
+      expect(routerOf(id), id).toBe(true);
+    }
+  });
+
+  it('leaves ordinary chat models unflagged', () => {
+    for (const id of ['qwen3-4b', 'deepseek-ai/DeepSeek-V4-Flash', 'Qwen/Qwen3.5-27B', 'google/gemma-3-4b-it']) {
+      expect(routerOf(id), id).toBeUndefined();
+    }
+  });
+
+  it('flags bare string entries the same way', () => {
+    expect(parseModelCatalog(['openrouter/auto'])).toEqual([
+      { id: 'openrouter/auto', ownedBy: null, router: true },
+    ]);
   });
 });

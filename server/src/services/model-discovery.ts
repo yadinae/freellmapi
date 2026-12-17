@@ -60,6 +60,14 @@ export interface DiscoveredModel {
   vision?: boolean;
   /** Present only when the model is discernibly NOT a chat model (#1051). */
   kind?: DiscoveredModelKind;
+  /** Present only when the id names a router/aggregator/decision endpoint
+   *  (Phase 6): openrouter/auto, kilo-auto/*, *-fusion, *-switchyard,
+   *  *-jev-router, *-pareto-*, *-flint-*, *-decider, *-toolcall.
+   *  These answer, but they route or decide rather than chat — the
+   *  automatic pass skips them (autoRegistrable counts them separately) so
+   *  they never mix into ordinary chat models, while the dashboard Fetch
+   *  flow still lists them for an explicit pick. */
+  router?: boolean;
 }
 
 /** Carries the HTTP status the route should answer with, so a relay's 401 stays
@@ -281,8 +289,15 @@ function visionFromId(id: string): true | undefined {
 // than the status quo.
 const KIND_ID_MARKERS: ReadonlyArray<readonly [DiscoveredModelKind, RegExp]> = [
   // Embedding first: "embedding" ids sometimes also carry family tokens.
-  ['embedding', /^embed(ding)?s?$/],
+  // `embed` with any tail covers embedqa (NV-EmbedQA), embedder and friends;
+  // `retriev*` covers retrieval models (NeMo Retriever), a trailing `clip`
+  // covers CLIP-style vision-embedding models (NV-CLIP) without reading
+  // `clip` out of `eclipse`, and `gliner*` covers GLiNER PII/NER models.
+  ['embedding', /^embed\w*$/],
   ['embedding', /^bge$/],
+  ['embedding', /retriev/],
+  ['embedding', /clip$/],
+  ['embedding', /^gliner\d*$/],
   // Speech-to-text families.
   ['transcription', /^whisper$/],
   ['transcription', /^(asr|stt)$/],
@@ -325,12 +340,46 @@ const KIND_METADATA_VALUES: ReadonlyArray<readonly [DiscoveredModelKind, RegExp]
  *  type metadata (#1051). Returns a kind or undefined and never 'chat': absence
  *  of a marker is not evidence of anything, and chat stays the default. */
 export function classifyModelId(id: string): DiscoveredModelKind | undefined {
-  for (const token of id.toLowerCase().split(/[^a-z0-9]+/)) {
+  const lower = id.toLowerCase();
+  // Image-editing models name the task, not a family: "Qwen-Image-Edit"
+  // ships no type metadata, and neither token alone is a marker ('image'
+  // is a VL input word, 'edit' is generic) — the pair is the signal.
+  // Matched on the whole id, before the per-token loop below.
+  if (/(^|[^a-z0-9])image[-_]?edit([^a-z0-9]|$)/.test(lower)) return 'image';
+  for (const token of lower.split(/[^a-z0-9]+/)) {
     for (const [kind, pattern] of KIND_ID_MARKERS) {
       if (pattern.test(token)) return kind;
     }
   }
   return undefined;
+}
+
+// Router/aggregator/decision endpoints (Phase 6): ids that route, aggregate
+// or decide rather than answer as an ordinary chat model — `openrouter/auto`,
+// `kilo-auto/*`, `*/fusion`, `*/pareto-*`, `*/switchyard`, `*/jev-router`,
+// `*/flint-*` (Recursive's routing model), `*/decider`, `*/toolcall`.
+// Matched per token like KIND_ID_MARKERS, so `auto-gpt` would read as a
+// router too — no such chat model exists in the catalogs we discover from,
+// and a wrong "router" verdict only keeps the model out of the automatic
+// pass (the dashboard Fetch flow still lists it), never out of reach.
+const ROUTER_ID_MARKERS: ReadonlyArray<RegExp> = [
+  /^auto$/,
+  /^router$/,
+  /^fusion$/,
+  /^pareto$/,
+  /^switchyard$/,
+  /^decider$/,
+  /^flint\d*$/,
+  /^toolcall$/,
+];
+
+/** True when the id names a router/aggregator/decision endpoint rather than
+ *  an ordinary chat model. See the comment on ROUTER_ID_MARKERS. */
+export function isRouterModelId(id: string): boolean {
+  for (const token of id.toLowerCase().split(/[^a-z0-9]+/)) {
+    if (ROUTER_ID_MARKERS.some(pattern => pattern.test(token))) return true;
+  }
+  return false;
 }
 
 function kindFromMetadata(record: Record<string, unknown>): DiscoveredModelKind | undefined {
@@ -353,10 +402,12 @@ function toDiscovered(entry: unknown): DiscoveredModel | null {
     const bare: DiscoveredModel = { id, ownedBy: null };
     const bareVision = visionFromId(id);
     if (bareVision !== undefined) bare.vision = bareVision;
-    if (bareVision !== true) {
-      const bareKind = classifyModelId(id);
-      if (bareKind !== undefined) bare.kind = bareKind;
-    }
+    // A non-chat kind verdict wins over a vision verdict when both fire
+    // from the id (see the record path below): NeMo Retriever VLM carries
+    // both and is a retriever, not a chat model.
+    const bareKind = classifyModelId(id);
+    if (bareKind !== undefined) bare.kind = bareKind;
+    if (isRouterModelId(id)) bare.router = true;
     return bare;
   }
   const record = asRecord(entry);
@@ -377,12 +428,14 @@ function toDiscovered(entry: unknown): DiscoveredModel | null {
   // `??` not `||`: an upstream that explicitly says false keeps saying false.
   const vision = visionOf(record) ?? visionFromId(id);
   if (vision !== undefined) model.vision = vision;
-  // Metadata wins over the id; a vision verdict wins over both — a VL model is
-  // a chat model that sees, not a media model (#1051).
-  if (vision !== true) {
-    const kind = kindFromMetadata(record) ?? classifyModelId(id);
-    if (kind !== undefined) model.kind = kind;
-  }
+  // A non-chat kind verdict wins over a vision verdict when both fire. The
+  // kind marker says what the model DOES (retrieve, embed, generate images),
+  // the vision marker only says it takes images in — NeMo Retriever VLM
+  // carries both and is a retriever, not a chat model (Phase 6). A VL chat
+  // model has no kind marker, so it still stays a chat model that sees (#1051).
+  const kind = kindFromMetadata(record) ?? classifyModelId(id);
+  if (kind !== undefined) model.kind = kind;
+  if (isRouterModelId(id)) model.router = true;
   return model;
 }
 

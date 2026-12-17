@@ -4,13 +4,17 @@ import { encrypt } from '../../lib/crypto.js';
 import {
   builtinDiscoveryMode,
   BUILTIN_DISCOVERY_PLATFORMS,
+  BUILTIN_DISCOVERY_SUPPLEMENT_PLATFORMS,
   autoRegistrable,
   builtinDiscoveryEligibility,
+  discoverCloudflareModels,
   registerDiscoveredModels,
   resetBuiltinDiscoveryThrottle,
   runBuiltinModelDiscovery,
   triggerBuiltinModelDiscovery,
 } from '../../services/builtin-model-discovery.js';
+import { parseModelCatalog } from '../../services/model-discovery.js';
+import { applyProxyUrl } from '../../lib/proxy.js';
 import { applyCatalog } from '../../services/catalog-sync.js';
 import { recordCatalogModelTombstone, isCatalogManagedModel } from '../../services/model-state.js';
 
@@ -80,7 +84,20 @@ function rows(platform: string) {
 }
 
 describe('built-in model discovery (#1348)', () => {
+  // Proxy env vars this VM exports (ALL_PROXY → hatch-egress-proxy) make
+  // proxyFetch route through undici's ProxyAgent instead of the global fetch
+  // these tests stub. Discovery is about the catalog, not the transport, so
+  // every case runs with the proxy unset and the cached proxy state reset to
+  // direct — otherwise the stubs never see the request and the tests hit the
+  // real upstreams (401s in this environment).
+  const PROXY_ENV_VARS = ['ALL_PROXY', 'all_proxy', 'HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'PROXY_URL', 'NO_PROXY', 'no_proxy'] as const;
+  const savedProxyEnv = new Map<string, string>();
   beforeEach(() => {
+    for (const name of PROXY_ENV_VARS) {
+      if (process.env[name] !== undefined) savedProxyEnv.set(name, process.env[name]!);
+      delete process.env[name];
+    }
+    applyProxyUrl('');
     process.env.ENCRYPTION_KEY = '0'.repeat(64);
     process.env.BUILTIN_MODEL_DISCOVERY = 'auto';
     delete process.env.CUSTOM_MODEL_SYNC_FREE_PATTERNS;
@@ -91,6 +108,9 @@ describe('built-in model discovery (#1348)', () => {
   afterEach(() => {
     globalThis.fetch = realFetch;
     vi.restoreAllMocks();
+    for (const name of PROXY_ENV_VARS) delete process.env[name];
+    for (const [name, value] of savedProxyEnv) process.env[name] = value;
+    savedProxyEnv.clear();
     if (ORIGINAL_MODE === undefined) delete process.env.BUILTIN_MODEL_DISCOVERY;
     else process.env.BUILTIN_MODEL_DISCOVERY = ORIGINAL_MODE;
     if (ORIGINAL_PATTERNS === undefined) delete process.env.CUSTOM_MODEL_SYNC_FREE_PATTERNS;
@@ -129,6 +149,32 @@ describe('built-in model discovery (#1348)', () => {
       cacheAppliedCatalog(catalogOf([catalogModel('siliconflow', 'Qwen/Qwen3-8B', false)]));
       expect(builtinDiscoveryEligibility(getDb(), 'siliconflow')).toMatchObject({ eligible: false, reason: 'catalog_managed' });
       expect(builtinDiscoveryEligibility(getDb(), 'longcat').eligible).toBe(true);
+    });
+
+    // Phase 6 supplement tier: the catalog manages these platforms, but
+    // thinly — discovery supplements them, so catalog-managed is not a bar.
+    it('supplement platforms stay eligible when the catalog manages them', () => {
+      cacheAppliedCatalog(catalogOf([
+        catalogModel('modelscope', 'Qwen/Qwen3-8B'),
+        catalogModel('nvidia', 'nvidia/llama-3.1-nemotron-70b-instruct'),
+        catalogModel('cloudflare', '@cf/meta/llama-3.3-70b-instruct-fp8-fast'),
+        catalogModel('siliconflow', 'Qwen/Qwen3-8B', false),
+      ]));
+      const db = getDb();
+      expect(BUILTIN_DISCOVERY_SUPPLEMENT_PLATFORMS).toEqual(['modelscope', 'nvidia', 'openrouter', 'cloudflare', 'kilo']);
+      expect(builtinDiscoveryEligibility(db, 'modelscope')).toMatchObject({ eligible: true, strategy: 'openai-compat' });
+      expect(builtinDiscoveryEligibility(db, 'nvidia')).toMatchObject({ eligible: true, strategy: 'openai-compat' });
+      expect(builtinDiscoveryEligibility(db, 'openrouter')).toMatchObject({ eligible: true, strategy: 'openai-compat' });
+      expect(builtinDiscoveryEligibility(db, 'kilo')).toMatchObject({ eligible: true, strategy: 'openai-compat' });
+      expect(builtinDiscoveryEligibility(db, 'cloudflare')).toMatchObject({ eligible: true, strategy: 'cloudflare' });
+      // Tier 1 is unchanged: a catalog-managed tier-1 platform is off limits.
+      expect(builtinDiscoveryEligibility(db, 'siliconflow')).toMatchObject({ eligible: false, reason: 'catalog_managed' });
+    });
+
+    it('keeps radeon out until the pts misread is fixed (Phase 6 defers it)', () => {
+      expect(BUILTIN_DISCOVERY_PLATFORMS).not.toContain('radeon');
+      expect(BUILTIN_DISCOVERY_SUPPLEMENT_PLATFORMS).not.toContain('radeon');
+      expect(builtinDiscoveryEligibility(getDb(), 'radeon')).toMatchObject({ eligible: false, reason: 'not_allowlisted' });
     });
 
     it('honors a names-only managedPlatforms entry (Premium window, no rows in this tier)', () => {
@@ -191,6 +237,27 @@ describe('built-in model discovery (#1348)', () => {
       const { accepted } = autoRegistrable([{ id: 'a:free', ownedBy: null }, { id: 'b', ownedBy: null }]);
       expect(accepted.map(m => m.id)).toEqual(['a:free']);
     });
+
+    // Phase 6: routers never mix into ordinary chat models in the automatic
+    // pass, and the dry-run kind leaks are non-chat now. Built through the
+    // real parser so kind/router flags come from the id, as in production.
+    it('skips router endpoints and the Phase 6 kind leaks', () => {
+      const models = parseModelCatalog({ data: [
+        { id: 'chat-a' },
+        { id: 'Qwen/Qwen-Image-Edit' },
+        { id: 'nvidia/nv-embedqa-mistral-7b-v2' },
+        { id: 'nvidia/llama-3.2-nemoretriever-1b-vlm-embed-v1' },
+        { id: 'openrouter/auto' },
+        { id: 'kilo-auto/balanced' },
+        { id: 'perplexity-ai/pplx-decider-v1.3' },
+        { id: 'paid-chat', pricing: { prompt: '0.001', completion: '0.002' } },
+      ] });
+      const { accepted, nonChat, paid, router } = autoRegistrable(models);
+      expect(accepted.map(m => m.id)).toEqual(['chat-a']);
+      expect(nonChat).toBe(3);
+      expect(router).toBe(3);
+      expect(paid).toBe(1);
+    });
   });
 
   describe('runBuiltinModelDiscovery', () => {
@@ -241,6 +308,101 @@ describe('built-in model discovery (#1348)', () => {
       expect(triggerBuiltinModelDiscovery(getDb(), 'longcat', 'healthy')).toBeNull();
       expect(mock).toHaveBeenCalledTimes(1);
     });
+
+    // Phase 6 dry-run: fetch and classify only — the DB is byte-identical
+    // afterwards, and the preview says what a real pass would add.
+    it('dry-run previews without writing anything', async () => {
+      const db = getDb();
+      addKey('modelscope');
+      db.prepare(`INSERT INTO models (platform, model_id, display_name, intelligence_rank, speed_rank, size_label, source)
+                  VALUES ('modelscope', 'Qwen/Qwen3-8B', 'Qwen3-8B (catalog)', 10, 5, 'Large', 'catalog')`).run();
+      const mock = stubModels([
+        'Qwen/Qwen3.5-27B',
+        'Qwen/Qwen3-8B',
+        'Qwen/Qwen-Image-Edit',
+        'openrouter/auto',
+        { id: 'paid-model', pricing: { prompt: '0.001', completion: '0.002' } },
+      ]);
+
+      const result = await runBuiltinModelDiscovery(db, 'modelscope', { dryRun: true });
+
+      expect(result.dryRun).toBe(true);
+      expect(result.platforms).toBe(1);
+      expect(result.preview).toEqual([{
+        platform: 'modelscope',
+        wouldAdd: ['Qwen/Qwen3.5-27B'],
+        existing: ['Qwen/Qwen3-8B'],
+        tombstoned: [],
+        nonChatSkipped: 1,
+        paidSkipped: 1,
+        routerSkipped: 1,
+        probePending: 0,
+      }]);
+      expect(result.added).toBe(1);
+      expect(mock).toHaveBeenCalledTimes(1);
+      expect(rows('modelscope').map(r => r.model_id)).toEqual(['Qwen/Qwen3-8B']);
+    });
+
+    it('dry-run works in manual mode (it only reads)', async () => {
+      addKey('siliconflow');
+      const mock = stubModels(['deepseek-ai/DeepSeek-V3']);
+      process.env.BUILTIN_MODEL_DISCOVERY = 'manual';
+      const result = await runBuiltinModelDiscovery(getDb(), 'siliconflow', { dryRun: true });
+      expect(result.preview?.[0]?.wouldAdd).toEqual(['deepseek-ai/DeepSeek-V3']);
+      expect(rows('siliconflow')).toEqual([]);
+      expect(mock).toHaveBeenCalledTimes(1);
+    });
+
+    // Phase 6 Cloudflare: the search endpoint lists every Workers AI model,
+    // so only Text Generation rows are discovered, and fresh candidates are
+    // liveness-probed before registration.
+    it('discovers Cloudflare Text Generation models and probes fresh candidates', async () => {
+      addKey('cloudflare', 'testaccountid:testtoken');
+      const mock = vi.fn(async (url: unknown, init?: RequestInit) => {
+        const u = String(url);
+        if (u.includes('/ai/models/search')) {
+          return new Response(JSON.stringify({ success: true, result: [
+            { name: '@cf/test/new-chat', task: { name: 'Text Generation' } },
+            { name: '@cf/test/dead-chat', task: { name: 'Text Generation' } },
+            { name: '@cf/test/embed-model', task: { name: 'Text Embeddings' } },
+          ] }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        if (u.includes('/ai/v1/chat/completions')) {
+          const model = JSON.parse(String(init?.body ?? '{}')).model as string;
+          if (model === '@cf/test/new-chat') {
+            return new Response(JSON.stringify({ choices: [{ message: { content: 'pong' } }] }),
+              { status: 200, headers: { 'content-type': 'application/json' } });
+          }
+          return new Response(JSON.stringify({ error: { message: 'model not found' } }),
+            { status: 404, headers: { 'content-type': 'application/json' } });
+        }
+        throw new Error(`unexpected url ${u}`);
+      });
+      globalThis.fetch = mock as any;
+
+      const result = await runBuiltinModelDiscovery(getDb(), 'cloudflare', { explicit: true });
+
+      expect(result.platforms).toBe(1);
+      expect(result.added).toBe(1);
+      expect(result.probeSkipped).toBe(1);
+      expect(result.failures).toEqual([]);
+      // initDb seeds baseline catalog rows for cloudflare too, so look the
+      // new row up by id instead of asserting the whole platform.
+      const found = rows('cloudflare');
+      expect(found.find(r => r.model_id === '@cf/test/new-chat')).toMatchObject({ source: 'discovered', enabled: 1 });
+      expect(found.find(r => r.model_id === '@cf/test/dead-chat')).toBeUndefined();
+    });
+
+    it('discoverCloudflareModels reads task names, not the UUID ids', async () => {
+      addKey('cloudflare', 'testaccountid:testtoken');
+      globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ success: true, result: [
+        { name: '@cf/test/chat-a', task: { id: 'some-uuid', name: 'Text Generation' } },
+        { name: '@cf/test/tts-a', task: { id: 'other-uuid', name: 'Text-to-Speech' } },
+      ] }), { status: 200, headers: { 'content-type': 'application/json' } })) as any;
+      const key = getDb().prepare('SELECT * FROM api_keys WHERE platform = ?').get('cloudflare') as any;
+      const found = await discoverCloudflareModels(key);
+      expect(found.map(m => m.id)).toEqual(['@cf/test/chat-a']);
+    });
   });
 
   describe('catalog precedence on sync', () => {
@@ -279,6 +441,18 @@ describe('built-in model discovery (#1348)', () => {
       db.prepare("UPDATE models SET enabled = 0 WHERE platform = 'siliconflow'").run();
       applyCatalog(db, catalogOf([...stripCatalogRows(), catalogModel('siliconflow', 'listed')]));
       expect(rows('siliconflow')[0]).toMatchObject({ source: 'catalog', enabled: 0 });
+    });
+
+    // Phase 6: a supplement platform's discovered rows survive the sync —
+    // the catalog adopts the rows it lists and leaves the rest discovered,
+    // instead of retiring the whole supplement on the next sync.
+    it('keeps discovered rows on a supplement platform when the catalog manages it', () => {
+      const db = getDb();
+      registerDiscoveredModels(db, 'modelscope', [{ modelId: 'kept' }, { modelId: 'listed' }], { explicit: false });
+      applyCatalog(db, catalogOf([...stripCatalogRows(), catalogModel('modelscope', 'listed')]));
+      const found = rows('modelscope');
+      expect(found.find(r => r.model_id === 'kept')).toMatchObject({ source: 'discovered' });
+      expect(found.find(r => r.model_id === 'listed')).toMatchObject({ source: 'catalog', display_name: 'listed (catalog)' });
     });
   });
 });

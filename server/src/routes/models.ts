@@ -23,6 +23,7 @@ import { routePinnedModel, diagnosePinnedModelUnavailable, failureAttributionFor
 import { runDocumentedContextWindowBackfill } from '../services/documented-context-window-backfill.js';
 import { runContextWindowSourceBackfill } from '../services/context-window-source-backfill.js';
 import { runContextWindowProbe, PROBE_CAP_TOKENS_DEFAULT, PROBE_MAX_MODELS_PER_RUN } from '../services/context-window-probe.js';
+import { runBuiltinModelDiscovery } from '../services/builtin-model-discovery.js';
 import { logRequest } from '../lib/request-log.js';
 import { proxyFetch, withKeyProxy, withModelEgress } from '../lib/proxy.js';
 import { resolveModelEgressInput, setModelEgress } from '../services/model-egress.js';
@@ -638,6 +639,34 @@ modelsRouter.post('/context-window-probe', async (req: Request, res: Response) =
       maxTokens: parsed.data.maxTokens,
       force: parsed.data.force ?? false,
     }));
+  } catch (e) {
+    res.status(500).json({ error: { message: e instanceof Error ? e.message : String(e) } });
+  }
+});
+
+// Built-in model discovery (Phase 6, OpenLLM discovery port, scheme B).
+// Manual trigger for the automatic pass, following the backfill pattern
+// above: dryRun defaults to true, so a bare POST only previews what would
+// be added — writes need an explicit { dryRun: false }, which is an
+// explicit operator trigger and bypasses the BUILTIN_MODEL_DISCOVERY=auto
+// gate (the scheduled daily pass still respects it). An optional
+// `platform` limits the pass to one platform; without it every eligible
+// platform with a usable key runs.
+
+const builtinDiscoveryBodySchema = z.object({
+  dryRun: z.boolean().optional(),
+  platform: z.string().min(1).max(50).optional(),
+}).strict();
+
+modelsRouter.post('/builtin-discovery', async (req: Request, res: Response) => {
+  const parsed = builtinDiscoveryBodySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: { message: parsed.error.issues.map(e => e.message).join(', ') } });
+    return;
+  }
+  try {
+    const dryRun = parsed.data.dryRun ?? true;
+    res.json(await runBuiltinModelDiscovery(getDb(), parsed.data.platform, { dryRun, explicit: !dryRun }));
   } catch (e) {
     res.status(500).json({ error: { message: e instanceof Error ? e.message : String(e) } });
   }

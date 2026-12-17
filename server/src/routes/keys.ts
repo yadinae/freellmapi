@@ -30,6 +30,7 @@ import {
   builtinDiscoveryEligibility,
   builtinDiscoveryMode,
   discoverBuiltinModels,
+  discoverCloudflareModels,
   ineligibleMessage,
   isBuiltinDiscoveryEligible,
   registerDiscoveredModels,
@@ -1244,17 +1245,24 @@ function builtinKeyRow(keyId: number): BuiltinKeyRow | undefined {
 async function discoverForBuiltinKey(key: BuiltinKeyRow, apiKey: string | undefined, res: Response): Promise<void> {
   const db = getDb();
   const eligibility = builtinDiscoveryEligibility(db, key.platform);
-  if (!eligibility.eligible || !eligibility.provider) {
+  if (!eligibility.eligible) {
     res.status(400).json({ error: { message: ineligibleMessage(key.platform, eligibility.reason) } });
     return;
   }
   try {
-    const discovered = await discoverBuiltinModels(eligibility.provider, key, apiKey);
+    // Cloudflare has no OpenAI-compatible /models: its list comes from the
+    // Workers AI model search endpoint. baseUrl is display-only here (the
+    // dialog uses it as a query key), so the account id is left out.
+    const discovered = eligibility.strategy === 'cloudflare'
+      ? await discoverCloudflareModels(key, apiKey)
+      : await discoverBuiltinModels(eligibility.provider!, key, apiKey);
     const registeredIds = registeredModelIds(db, key.platform);
     const models = discovered.map(m => ({ ...m, registered: registeredIds.has(m.id) }));
     res.json({
       platform: key.platform,
-      baseUrl: eligibility.provider.modelsUrl.replace(/\/models\/?$/, ''),
+      baseUrl: eligibility.strategy === 'cloudflare'
+        ? 'https://api.cloudflare.com/client/v4/accounts/<account>/ai/models/search'
+        : eligibility.provider!.modelsUrl.replace(/\/models\/?$/, ''),
       keyId: key.id,
       models,
       total: models.length,

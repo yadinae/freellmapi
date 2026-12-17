@@ -8,8 +8,10 @@ import { OpenAICompatProvider } from '../providers/openai-compat.js';
 import { decrypt } from '../lib/crypto.js';
 import { decryptProxyUrl } from '../lib/key-proxy.js';
 import { withKeyProxy } from '../lib/proxy.js';
-import { discoverProviderModels, type DiscoveredModel } from './model-discovery.js';
-import { appliedCatalogPlatforms, DISCOVERED_MODEL_SOURCE } from './catalog-sync.js';
+import { discoverProviderModels, parseModelCatalog, readCappedBody, ModelDiscoveryError, type DiscoveredModel } from './model-discovery.js';
+import { appliedCatalogPlatforms, BUILTIN_DISCOVERY_SUPPLEMENT_PLATFORMS, DISCOVERED_MODEL_SOURCE } from './catalog-sync.js';
+import { CloudflareProvider } from '../providers/cloudflare.js';
+import { isAbortLikeError } from '../lib/error-classify.js';
 import { clearCatalogModelTombstone, isCatalogModelTombstoned } from './model-state.js';
 import { customModelSeed } from './custom-model-seed.js';
 import { ensureModelInProfiles } from './profile-models.js';
@@ -24,18 +26,27 @@ import { customModelSyncFreePatterns, customModelSyncIntervalMs } from './custom
 // serves, the same way custom-endpoint discovery (#488) does.
 //
 // The signed, audited catalog stays authoritative:
-//  - Only an explicit allowlist of platforms is eligible. The rule behind the
-//    list is "zero rows in the signed catalog on every tier". A free install
-//    cannot see the Premium (live) catalog, so it cannot tell a provider the
-//    catalog has never carried from one still inside its 30-day Premium window
-//    (radeon, routeway) or one the audit keeps switched off with disabled rows
-//    (reka, navy, opencode, orcarouter, xfyun). Discovering those would hand
-//    free installs models the catalog gates or has ruled out, so the list is
-//    decided here, in the binary, not inferred at runtime.
+//  - Only an explicit allowlist of platforms is eligible. The rule behind
+//    the tier-1 list is "zero rows in the signed catalog on every tier". A
+//    free install cannot see the Premium (live) catalog, so it cannot tell a
+//    provider the catalog has never carried from one still inside its 30-day
+//    Premium window (radeon, routeway) or one the audit keeps switched off
+//    with disabled rows (reka, navy, opencode, orcarouter, xfyun). Discovering
+//    those would hand free installs models the catalog gates or has ruled
+//    out, so the list is decided here, in the binary, not inferred at runtime.
+//  - Phase 6 adds a second, supplement tier (BUILTIN_DISCOVERY_SUPPLEMENT_
+//    PLATFORMS, owned by catalog-sync.ts): platforms the catalog DOES carry
+//    but thinly (kilo 7, modelscope 11, nvidia 12, openrouter 7, cloudflare
+//    16 feed rows; dry-run 2026-12-17). Discovery supplements them — the
+//    same INSERT-only registration, so a feed row is never overwritten and
+//    the catalog still adopts any row it later lists — and catalog-sync
+//    exempts them from the #1348 retirement loop, which would otherwise
+//    wipe the supplement out on the next 12-hourly sync.
 //  - Even an allowlisted platform stops being eligible the moment the applied
 //    catalog manages it (any row, or a managedPlatforms entry), or the local
 //    DB holds catalog-owned rows for it (the bundled baseline before the first
-//    sync). catalog-sync then adopts or retires the discovered rows.
+//    sync). That rule applies to tier 1 only; tier 2 is managed by design.
+//    catalog-sync then adopts or retires the discovered rows.
 //  - Rows are written with models.source = 'discovered', never 'user': a
 //    'user' row outranks the catalog on a collision, a discovered row never
 //    does. Writes are INSERT-only: an existing row (catalog, user or an earlier
@@ -49,6 +60,12 @@ import { customModelSyncFreePatterns, customModelSyncIntervalMs } from './custom
  *  2026.09.27). Remove a platform here in the same change that adds it to the
  *  catalog; managedPlatforms in the catalog covers binaries already shipped. */
 export const BUILTIN_DISCOVERY_PLATFORMS: readonly Platform[] = ['longcat', 'siliconflow'];
+
+/** Supplement tier (Phase 6): platforms the catalog carries thinly, where
+ *  discovery supplements rather than replaces the feed. Owned by
+ *  catalog-sync.ts (the retirement exemption lives there); re-exported here
+ *  so eligibility and the pass read one list. */
+export { BUILTIN_DISCOVERY_SUPPLEMENT_PLATFORMS } from './catalog-sync.js';
 
 /** `BUILTIN_MODEL_DISCOVERY`: 'manual' (default) keeps only the dashboard's
  *  Fetch models action, so nothing is registered without the operator picking
@@ -71,13 +88,30 @@ export type IneligibleReason = 'disabled' | 'not_allowlisted' | 'not_openai_comp
 export interface DiscoveryEligibility {
   eligible: boolean;
   reason?: IneligibleReason;
-  /** The registered adapter, when eligible. */
+  /** The registered adapter, when eligible via the OpenAI-compatible path. */
   provider?: OpenAICompatProvider;
+  /** How the platform's list is fetched: the registered OpenAI-compatible
+   *  adapter's /models, or Cloudflare's Workers AI model search endpoint
+   *  (the Cloudflare adapter is not OpenAI-compatible). */
+  strategy?: 'openai-compat' | 'cloudflare';
 }
 
-/** Whether `platform` may fill its model list from its own /models. */
+/** Whether `platform` may fill its model list from its own /models. Tier 1
+ *  (BUILTIN_DISCOVERY_PLATFORMS) keeps the #1348 rule: zero catalog rows, and
+ *  catalog-managed is off limits. Tier 2 (supplement) is managed by design —
+ *  the catalog-managed check is skipped there, because the feed is thin and
+ *  discovery is the sanctioned gap-filler; INSERT-only registration and the
+ *  catalog-sync retirement exemption are what keep the feed authoritative. */
 export function builtinDiscoveryEligibility(db: Db, platform: string): DiscoveryEligibility {
   if (builtinDiscoveryMode() === 'off') return { eligible: false, reason: 'disabled' };
+  if ((BUILTIN_DISCOVERY_SUPPLEMENT_PLATFORMS as readonly string[]).includes(platform)) {
+    // Cloudflare has no OpenAI-compatible /models: its list comes from the
+    // Workers AI model search endpoint (see discoverCloudflareModels).
+    if (platform === 'cloudflare') return { eligible: true, strategy: 'cloudflare' };
+    const provider = getProvider(platform as Platform);
+    if (!(provider instanceof OpenAICompatProvider)) return { eligible: false, reason: 'not_openai_compatible' };
+    return { eligible: true, provider, strategy: 'openai-compat' };
+  }
   if (!(BUILTIN_DISCOVERY_PLATFORMS as readonly string[]).includes(platform)) {
     return { eligible: false, reason: 'not_allowlisted' };
   }
@@ -86,7 +120,7 @@ export function builtinDiscoveryEligibility(db: Db, platform: string): Discovery
   if (appliedCatalogPlatforms(db).has(platform) || hasCatalogOwnedRows(db, platform)) {
     return { eligible: false, reason: 'catalog_managed' };
   }
-  return { eligible: true, provider };
+  return { eligible: true, provider, strategy: 'openai-compat' };
 }
 
 export function isBuiltinDiscoveryEligible(db: Db, platform: string): boolean {
@@ -137,6 +171,88 @@ export async function discoverBuiltinModels(
 ): Promise<DiscoveredModel[]> {
   const apiKey = apiKeyOverride?.trim() || decrypt(key.encrypted_key, key.iv, key.auth_tag);
   return withKeyProxy(decryptProxyUrl(key), () => discoverProviderModels(provider, apiKey, provider.modelsUrl.replace(/\/models\/?$/, '')));
+}
+
+/** Workers AI model search endpoint timeout (Phase 6). */
+const CLOUDFLARE_MODELS_SEARCH_TIMEOUT_MS = 30_000;
+
+/**
+ * Cloudflare's model list (Phase 6). The Cloudflare adapter is not
+ * OpenAI-compatible, so there is no /models to call: the account's model
+ * search endpoint lists every Workers AI model, and this filters to the
+ * Text Generation task (matched on `task.name` — `task.id` is a UUID) and
+ * reuses parseModelCatalog for id-level kind/vision classification. The
+ * entry's `name` is the model id; `id` is a UUID, not an id. No price is
+ * advertised (Workers AI is neuron-metered), so no priceNote is set and
+ * autoRegistrable treats the rows as free — the liveness probe in the
+ * automatic pass is what confirms this account can actually call them.
+ */
+export async function discoverCloudflareModels(
+  key: KeyRow,
+  apiKeyOverride?: string,
+): Promise<DiscoveredModel[]> {
+  const plain = apiKeyOverride?.trim() || decrypt(key.encrypted_key, key.iv, key.auth_tag);
+  const sep = plain.indexOf(':');
+  if (sep === -1) {
+    throw new ModelDiscoveryError(502, 'Cloudflare key must be in format "account_id:api_token"');
+  }
+  const accountId = plain.slice(0, sep);
+  const token = plain.slice(sep + 1);
+  const url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/models/search`;
+  let res: Response;
+  try {
+    res = await withKeyProxy(decryptProxyUrl(key), () =>
+      fetch(url, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(CLOUDFLARE_MODELS_SEARCH_TIMEOUT_MS),
+      }));
+  } catch (err) {
+    const reason = isAbortLikeError(err) ? 'timed out' : ((err as Error)?.message ?? 'unknown error');
+    throw new ModelDiscoveryError(502, `Could not reach Cloudflare model search: ${reason}`);
+  }
+  const bodyText = await readCappedBody(res);
+  if (!res.ok) {
+    if (res.status === 401 || res.status === 403) {
+      throw new ModelDiscoveryError(401, `Cloudflare model search rejected the key (HTTP ${res.status})`);
+    }
+    throw new ModelDiscoveryError(502, `Cloudflare model search returned HTTP ${res.status}`);
+  }
+  let payload: unknown;
+  try {
+    payload = JSON.parse(bodyText);
+  } catch {
+    throw new ModelDiscoveryError(502, 'Cloudflare model search did not return JSON.');
+  }
+  const result = (payload as { success?: unknown; result?: unknown } | null)?.result;
+  if (!Array.isArray(result)) {
+    throw new ModelDiscoveryError(502, 'Cloudflare model search did not return a model list in a format this gateway understands.');
+  }
+  const names = result
+    .filter((entry): entry is { name: string; task?: { name?: string } } =>
+      typeof (entry as { name?: unknown })?.name === 'string'
+      && (entry as { task?: { name?: unknown } }).task?.name === 'Text Generation')
+    .map(entry => entry.name);
+  return parseModelCatalog(names);
+}
+
+/**
+ * Liveness probe for one Cloudflare candidate (Phase 6): the search endpoint
+ * lists every Workers AI model, not what this account can call, so a fresh
+ * candidate is only registered after one minimal chat round-trip answers.
+ * Success is "answered without throwing with at least one choice" — content
+ * is not judged, so a reasoning model's empty first reply still counts, and
+ * the probe never writes a `requests` row (the provider call alone does not
+ * log; the neuron meter settles like any other call).
+ */
+async function probeCloudflareModel(apiKey: string, modelId: string): Promise<void> {
+  const provider = new CloudflareProvider();
+  const res = await provider.chatCompletion(
+    apiKey,
+    [{ role: 'user', content: 'ping' }],
+    modelId,
+    { max_tokens: 64, timeoutMs: 30_000 },
+  );
+  if (!res.choices || res.choices.length === 0) throw new Error('no choices returned');
 }
 
 /** Discovered model ids already present on this platform, in any provenance. */
@@ -237,21 +353,43 @@ function patternMatches(pattern: string, id: string): boolean {
  * dashboard pick, because nobody looked at the list:
  *  - chat only: embedding, image, audio, transcription and video ids are
  *    skipped (#1051), as in the custom-model sync;
+ *  - routers/aggregators/decision endpoints are skipped (Phase 6): they
+ *    answer, but auto-routing through one double-routes and attributes the
+ *    inner model's latency/quality to the router id, so they never mix into
+ *    ordinary chat models here — the dashboard Fetch flow still lists them
+ *    for an explicit pick;
  *  - an upstream that prices a model and says it is not free is skipped;
  *  - CUSTOM_MODEL_SYNC_FREE_PATTERNS, when set, applies here too (#746).
  */
-export function autoRegistrable(models: DiscoveredModel[], platform?: string): { accepted: DiscoveredModel[]; nonChat: number; paid: number } {
+export function autoRegistrable(models: DiscoveredModel[], platform?: string): { accepted: DiscoveredModel[]; nonChat: number; paid: number; router: number } {
   const freePatterns = customModelSyncFreePatterns();
   const accepted: DiscoveredModel[] = [];
   let nonChat = 0;
   let paid = 0;
+  let router = 0;
   for (const model of models) {
     if (model.kind !== undefined || specialistTask(model.id, platform) || isToolcallDecision(platform,model.id)) { nonChat += 1; continue; }
+    if (model.router === true) { router += 1; continue; }
     if (model.priceNote !== undefined && model.isFree !== true) { paid += 1; continue; }
     if (freePatterns.length > 0 && !freePatterns.some(p => patternMatches(p, model.id))) { paid += 1; continue; }
     accepted.push(model);
   }
-  return { accepted, nonChat, paid };
+  return { accepted, nonChat, paid, router };
+}
+
+export interface BuiltinDiscoveryPreview {
+  platform: string;
+  /** Accepted models not yet registered and not tombstoned — what a real pass would add. */
+  wouldAdd: string[];
+  /** Accepted models already present (catalog, user or earlier discovery). */
+  existing: string[];
+  /** Accepted models the operator deleted (automatic passes honor the tombstone). */
+  tombstoned: string[];
+  nonChatSkipped: number;
+  paidSkipped: number;
+  routerSkipped: number;
+  /** Cloudflare candidates awaiting a liveness probe (dry-run probes nothing). */
+  probePending: number;
 }
 
 export interface BuiltinDiscoveryResult {
@@ -261,7 +399,26 @@ export interface BuiltinDiscoveryResult {
   tombstoned: number;
   nonChatSkipped: number;
   paidSkipped: number;
+  routerSkipped: number;
+  /** Cloudflare candidates whose liveness probe failed (real runs only). */
+  probeSkipped: number;
   failures: Array<{ platform: string; error: string }>;
+  /** True when this result is a preview: nothing was written, nothing probed. */
+  dryRun?: boolean;
+  /** Per-platform preview, dry-run only. */
+  preview?: BuiltinDiscoveryPreview[];
+}
+
+export interface BuiltinDiscoveryRunOptions {
+  /** Preview only: fetch and classify, report what would be added, write
+   *  nothing, probe nothing. A dry-run reads upstream lists and the local
+   *  DB only, so it is allowed in any mode. */
+  dryRun?: boolean;
+  /** Explicit operator trigger (dashboard/manual run): bypasses the
+   *  BUILTIN_MODEL_DISCOVERY=auto gate. The scheduled pass never sets
+   *  this — the gate guards unattended registration, and an explicit
+   *  trigger is oversight by definition. */
+  explicit?: boolean;
 }
 
 function usableKeys(db: Db, platform: string): KeyRow[] {
@@ -277,37 +434,84 @@ function usableKeys(db: Db, platform: string): KeyRow[] {
  * One automatic discovery pass over every eligible platform that has a usable
  * key (or just `only`, when given). ADD-ONLY, like the custom-model sync: a
  * model that vanishes upstream is left for the health and retirement paths.
+ * Cloudflare fresh candidates are liveness-probed before registration (the
+ * search endpoint lists every Workers AI model, not what the account can
+ * call); a probe failure skips the model, never the pass.
  */
-export async function runBuiltinModelDiscovery(db: Db, only?: string): Promise<BuiltinDiscoveryResult> {
+export async function runBuiltinModelDiscovery(
+  db: Db,
+  only?: string,
+  options: BuiltinDiscoveryRunOptions = {},
+): Promise<BuiltinDiscoveryResult> {
+  const dryRun = options.dryRun ?? false;
   const result: BuiltinDiscoveryResult = {
-    platforms: 0, added: 0, skipped: 0, tombstoned: 0, nonChatSkipped: 0, paidSkipped: 0, failures: [],
+    platforms: 0, added: 0, skipped: 0, tombstoned: 0, nonChatSkipped: 0, paidSkipped: 0,
+    routerSkipped: 0, probeSkipped: 0, failures: [], dryRun,
+    ...(dryRun ? { preview: [] as BuiltinDiscoveryPreview[] } : {}),
   };
-  if (builtinDiscoveryMode() !== 'auto') return result;
+  // The auto gate guards the unattended scheduled pass. A dry-run only reads,
+  // and an explicit trigger is operator oversight — neither needs it.
+  if (builtinDiscoveryMode() !== 'auto' && !dryRun && !options.explicit) return result;
 
-  const platforms = only ? [only] : [...BUILTIN_DISCOVERY_PLATFORMS];
+  const platforms = only ? [only] : [...BUILTIN_DISCOVERY_PLATFORMS, ...BUILTIN_DISCOVERY_SUPPLEMENT_PLATFORMS];
   for (const platform of platforms) {
     const eligibility = builtinDiscoveryEligibility(db, platform);
-    if (!eligibility.eligible || !eligibility.provider) continue;
+    if (!eligibility.eligible) continue;
     const keys = usableKeys(db, platform);
     if (keys.length === 0) continue;
     result.platforms += 1;
     try {
-      const discovered = await discoverBuiltinModels(eligibility.provider, keys[0]!);
+      const discovered = eligibility.strategy === 'cloudflare'
+        ? await discoverCloudflareModels(keys[0]!)
+        : await discoverBuiltinModels(eligibility.provider!, keys[0]!);
       // Re-check after the network round-trip: a catalog sync may have landed
       // in between, and the catalog always wins.
       if (!isBuiltinDiscoveryEligible(db, platform)) continue;
-      const { accepted, nonChat, paid } = autoRegistrable(discovered, platform);
+      const { accepted, nonChat, paid, router } = autoRegistrable(discovered, platform);
       result.nonChatSkipped += nonChat;
       result.paidSkipped += paid;
-      const registered = registerDiscoveredModels(
-        db,
-        platform,
-        accepted.map(m => ({ modelId: m.id, contextWindow: m.contextWindow, vision: m.vision })),
-        { explicit: false },
-      );
+      result.routerSkipped += router;
+      const registeredIds = registeredModelIds(db, platform);
+      const existing = accepted.filter(m => registeredIds.has(m.id)).map(m => m.id);
+      const tombstoned = accepted
+        .filter(m => !registeredIds.has(m.id) && isCatalogModelTombstoned(db, 'chat', platform, m.id))
+        .map(m => m.id);
+      const fresh = accepted.filter(m => !registeredIds.has(m.id) && !tombstoned.includes(m.id));
+      if (dryRun) {
+        result.preview!.push({
+          platform,
+          wouldAdd: fresh.map(m => m.id),
+          existing,
+          tombstoned,
+          nonChatSkipped: nonChat,
+          paidSkipped: paid,
+          routerSkipped: router,
+          probePending: eligibility.strategy === 'cloudflare' ? fresh.length : 0,
+        });
+        result.added += fresh.length;
+        result.skipped += existing.length;
+        result.tombstoned += tombstoned.length;
+        continue;
+      }
+      let entries: DiscoveredEntry[] = fresh.map(m => ({ modelId: m.id, contextWindow: m.contextWindow, vision: m.vision }));
+      if (eligibility.strategy === 'cloudflare') {
+        const apiKey = decrypt(keys[0]!.encrypted_key, keys[0]!.iv, keys[0]!.auth_tag);
+        const live: DiscoveredEntry[] = [];
+        for (const entry of entries) {
+          try {
+            await probeCloudflareModel(apiKey, entry.modelId);
+            live.push(entry);
+          } catch (err: any) {
+            result.probeSkipped += 1;
+            console.warn(`[builtin-model-discovery] ${platform}: probe failed for ${entry.modelId}: ${err?.message ?? err}`);
+          }
+        }
+        entries = live;
+      }
+      const registered = registerDiscoveredModels(db, platform, entries, { explicit: false });
       result.added += registered.created.length;
-      result.skipped += registered.existing.length;
-      result.tombstoned += registered.tombstoned.length;
+      result.skipped += registered.existing.length + existing.length;
+      result.tombstoned += registered.tombstoned.length + tombstoned.length;
       if (registered.created.length > 0) {
         console.log(`[builtin-model-discovery] ${platform}: registered ${registered.created.length} discovered model(s)`);
       }
@@ -347,7 +551,7 @@ export function triggerBuiltinModelDiscovery(
   const run = runBuiltinModelDiscovery(db, platform)
     .catch((err: unknown): BuiltinDiscoveryResult => {
       console.error(`[builtin-model-discovery] ${platform}: ${(err as Error)?.message ?? err}`);
-      return { platforms: 0, added: 0, skipped: 0, tombstoned: 0, nonChatSkipped: 0, paidSkipped: 0, failures: [] };
+      return { platforms: 0, added: 0, skipped: 0, tombstoned: 0, nonChatSkipped: 0, paidSkipped: 0, routerSkipped: 0, probeSkipped: 0, failures: [] };
     })
     .finally(() => inFlight.delete(platform));
   inFlight.set(platform, run);

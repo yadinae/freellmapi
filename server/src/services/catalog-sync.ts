@@ -493,6 +493,26 @@ function isCatalog(value: unknown): value is Catalog {
 /** models.source for rows written by built-in model discovery (#1348). */
 export const DISCOVERED_MODEL_SOURCE = 'discovered';
 
+/**
+ * Platforms where built-in discovery supplements the catalog (Phase 6).
+ * The signed feed's coverage here is thin by design (dry-run 2026-12-17:
+ * kilo 7, modelscope 11, nvidia 12, openrouter 7, cloudflare 16, puter 0
+ * feed rows), so discovery fills the gap instead of replacing the feed.
+ * Two rules follow from that, both owned by this file:
+ *  - the catalog still adopts any discovered row it later lists (below),
+ *    so feed rows always win on a collision;
+ *  - the #1348 retirement loop below must NOT retire these platforms'
+ *    discovered rows — the catalog has not superseded discovery here, it
+ *    never will list most of them, and retiring them would wipe the
+ *    supplement out on the next 12-hourly sync. Removing a platform from
+ *    this list re-arms retirement on the next sync.
+ * Puter is deliberately absent: no key on this install, and its ids live
+ * only in a static pinned map — nothing to discover from.
+ */
+export const BUILTIN_DISCOVERY_SUPPLEMENT_PLATFORMS: readonly string[] = [
+  'modelscope', 'nvidia', 'openrouter', 'cloudflare', 'kilo',
+];
+
 /** Every platform a catalog document manages: any row in any registry, plus
  *  the names-only managedPlatforms list. */
 function catalogPlatforms(catalog: Catalog): Set<string> {
@@ -1046,12 +1066,17 @@ function applyCatalogInner(db: Db, catalog: Catalog): NonNullable<SyncResult['co
     // managedPlatforms. Rows the catalog listed were adopted above and are
     // source='catalog' by now, so what is left is exactly the discovered
     // stopgap the catalog has superseded.
+    //
+    // Phase 6: supplement platforms are exempt — the feed is thin there by
+    // design and discovery is the sanctioned gap-filler, not a stopgap the
+    // catalog has superseded (see BUILTIN_DISCOVERY_SUPPLEMENT_PLATFORMS).
     const managed = catalogPlatforms(catalog);
     const discoveredRows = db
       .prepare('SELECT id, platform FROM models WHERE source = ?')
       .all(DISCOVERED_MODEL_SOURCE) as { id: number; platform: string }[];
     for (const d of discoveredRows) {
       if (!managed.has(d.platform)) continue;
+      if (BUILTIN_DISCOVERY_SUPPLEMENT_PLATFORMS.includes(d.platform)) continue;
       deleteFb.run(d.id);
       deleteModel.run(d.id);
       counts.removed++;
