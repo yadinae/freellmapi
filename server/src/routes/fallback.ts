@@ -445,6 +445,28 @@ interface ChainViewRow {
 }
 
 /**
+ * Stored chain rows the view never shows: models the catalog disabled
+ * after they entered the chain (the view joins m.enabled = 1). They still
+ * hold stored priorities, so renumbering only the view would collide with
+ * them — and a submitted flag flip for one would be silently dropped.
+ * Sorted by stored priority, so they keep their relative order at the tail.
+ */
+function loadHiddenChainRows(
+  db: ReturnType<typeof getDb>,
+  activeProfileId: number | null,
+  viewIds: ReadonlySet<number>,
+  known: ReadonlySet<number>,
+): Array<{ modelDbId: number; storedPriority: number; storedEnabled: boolean }> {
+  const rows = (activeProfileId != null
+    ? db.prepare('SELECT model_db_id, priority, enabled FROM profile_models WHERE profile_id = ?').all(activeProfileId)
+    : db.prepare('SELECT model_db_id, priority, enabled FROM fallback_config').all()) as { model_db_id: number; priority: number; enabled: number }[];
+  return rows
+    .filter(r => !viewIds.has(r.model_db_id) && known.has(r.model_db_id))
+    .sort((a, b) => a.priority - b.priority || a.model_db_id - b.model_db_id)
+    .map(r => ({ modelDbId: r.model_db_id, storedPriority: r.priority, storedEnabled: r.enabled === 1 }));
+}
+
+/**
  * Load the whole catalog seen through one chain, in display order, keeping
  * the stored (priority, enabled) alongside the display values — the PUT
  * handler needs both to tell a toggled row from an untouched one.
@@ -560,10 +582,24 @@ fallbackRouter.put('/', (req: Request, res: Response) => {
   // computed in memory here from the stored chain, so a toggle that sends
   // only its own rows still lands in the right place. A save that flips
   // nothing keeps the submitted order verbatim (a drag-only save must not
-  // be rearranged). Keyless rows keep their tail spot after the chain.
+  // be rearranged). The partition moves displayed (keyed) rows only, and
+  // only among the displayed slots: keyless rows keep the slots the drag
+  // gave them, so a toggle never moves a row it did not touch. The
+  // partition invariant therefore covers displayed rows; a keyless row
+  // keeps its slot even when its own flag flips — the one-time
+  // `enabled-first` tidy restores full-chain order.
   const view = loadChainView(db, activeProfileId);
   const viewById = new Map(view.map(r => [r.modelDbId, r]));
   const entryById = new Map(parsed.data.map(e => [e.modelDbId, e]));
+  const submittedIds = new Set(parsed.data.map(e => e.modelDbId));
+  const known = knownModelIds(db);
+  // Stored chain rows the view never shows (catalog-disabled models): they
+  // keep their stored priorities, so renumbering only the view would collide
+  // with them, and a submitted flag flip for one would be silently dropped.
+  // They are appended after the view rows, in stored order, with a submitted
+  // flag applied when present.
+  const hidden = loadHiddenChainRows(db, activeProfileId, new Set(viewById.keys()), known);
+  const hiddenById = new Map(hidden.map(r => [r.modelDbId, r]));
   const postEnabled = new Map<number, boolean>();
   const postPriority = new Map<number, number>();
   for (const r of view) {
@@ -577,22 +613,25 @@ fallbackRouter.put('/', (req: Request, res: Response) => {
     if (row && row.enabled !== e.enabled) toggled.add(id);
   }
   // Base order: post-op priorities (a staged drag rides along), modelDbId
-  // tiebreak like the chain reads.
-  const baseOrder = [...view].sort(
-    (a, b) =>
-      (postPriority.get(a.modelDbId)! - postPriority.get(b.modelDbId)!) ||
-      (a.modelDbId - b.modelDbId),
-  );
+  // tiebreak like the chain reads. Stored rows first; rest rows the save
+  // explicitly names join after them. A rest row's display priority always
+  // sits past the stored chain, and the unnamed catalog remainder must not
+  // claim slots between stored rows — otherwise an enabled rest row would
+  // be left after ~100 unnamed rows instead of pulled into the chain at
+  // the partition position.
+  const storedRows = view.filter(r => r.storedPriority != null);
+  const explicitRest = view.filter(r => r.storedPriority == null && entryById.has(r.modelDbId));
+  const byPost = (a: (typeof view)[number], b: (typeof view)[number]) =>
+    (postPriority.get(a.modelDbId)! - postPriority.get(b.modelDbId)!) ||
+    (a.modelDbId - b.modelDbId);
+  const baseOrder = [...storedRows].sort(byPost).concat([...explicitRest].sort(byPost));
   const displayed = baseOrder.filter(r => r.keyCount > 0);
-  const tail = baseOrder.filter(r => r.keyCount === 0);
-  // The displayed/tail split only applies when a partition actually happens.
-  // A drag-only save (nothing toggled) must keep the submitted order verbatim
-  // — re-splitting it would silently undo a deliberate interleaving of keyed
-  // and keyless rows, and the old PUT wrote it verbatim (fallback.test.ts
-  // pins the full-chain reversal). Fixing a scattered stored order is the
-  // one-time `enabled-first` tidy, not a save. Note planTogglePartition
-  // returns null when the order already matches — that is still a partition
-  // (displayed first, tail after), not a verbatim save.
+  // Merge the partitioned displayed order back into the displayed slots of
+  // the base order. With nothing toggled the displayed list is already in
+  // base order, so the merge reproduces the submitted order exactly; with a
+  // toggle, displayed rows take the partitioned order in their slots and
+  // keyless rows stay put. planTogglePartition returns null when the order
+  // already matches — that is still a partition outcome, not a verbatim save.
   const partitioned = toggled.size > 0
     ? planTogglePartition(
         displayed.map(r => r.modelDbId),
@@ -600,35 +639,52 @@ fallbackRouter.put('/', (req: Request, res: Response) => {
         toggled,
       )
     : null;
-  const finalOrder = toggled.size > 0
-    ? [...(partitioned ?? displayed.map(r => r.modelDbId)), ...tail.map(r => r.modelDbId)]
-    : baseOrder.map(r => r.modelDbId);
-  const finalRows = finalOrder.map(id => viewById.get(id)!).map((r, i) => ({
-    modelDbId: r.modelDbId,
-    priority: i + 1,
-    enabled: postEnabled.get(r.modelDbId)!,
-    storedPriority: r.storedPriority,
-    storedEnabled: r.storedEnabled,
-  }));
-  writeChainPriorities(db, activeProfileId, finalRows, new Set(parsed.data.map(e => e.modelDbId)));
-  // Entries the view never had keep verbatim semantics (the profile path
-  // upserts them, the legacy UPDATE no-ops) — e.g. a submitted row for a
-  // catalog-disabled model.
-  if (activeProfileId != null) {
-    const known = knownModelIds(db);
-    const upsert = db.prepare(`
-      INSERT INTO profile_models (profile_id, model_db_id, priority, enabled)
-      VALUES (?, ?, ?, ?)
-      ON CONFLICT(profile_id, model_db_id)
-      DO UPDATE SET priority = excluded.priority, enabled = excluded.enabled
-    `);
-    db.transaction(() => {
-      for (const e of parsed.data) {
-        if (viewById.has(e.modelDbId) || !known.has(e.modelDbId)) continue;
-        upsert.run(activeProfileId, e.modelDbId, e.priority, e.enabled ? 1 : 0);
-      }
-    })();
+  const partitionedDisplayed = partitioned ?? displayed.map(r => r.modelDbId);
+  let di = 0;
+  const viewOrder = baseOrder.map(r =>
+    r.keyCount > 0 ? partitionedDisplayed[di++] : r.modelDbId);
+  const finalRows = viewOrder.map((id, i) => {
+    const r = viewById.get(id)!;
+    return {
+      modelDbId: id,
+      priority: i + 1,
+      enabled: postEnabled.get(id)!,
+      storedPriority: r.storedPriority,
+      storedEnabled: r.storedEnabled,
+    };
+  });
+  // Hidden rows follow the view, in stored order; a submitted flag rides
+  // along. Submitted rows never in the view nor stored (profile mode only —
+  // the global UPDATE no-ops for those, as the baseline did) go last the
+  // same way, at the submitted flag but a fresh priority, never a stale
+  // submitted one that could collide with the renumbered view.
+  for (const [i, r] of hidden.entries()) {
+    const e = entryById.get(r.modelDbId);
+    finalRows.push({
+      modelDbId: r.modelDbId,
+      priority: viewOrder.length + 1 + i,
+      enabled: e ? e.enabled : r.storedEnabled,
+      storedPriority: r.storedPriority,
+      storedEnabled: r.storedEnabled,
+    });
   }
+  if (activeProfileId != null) {
+    const fresh = parsed.data.filter(e =>
+      !viewById.has(e.modelDbId) && !hiddenById.has(e.modelDbId) && known.has(e.modelDbId));
+    for (const [i, e] of fresh.entries()) {
+      finalRows.push({
+        modelDbId: e.modelDbId,
+        priority: viewOrder.length + hidden.length + 1 + i,
+        enabled: e.enabled,
+        storedPriority: null,
+        storedEnabled: null,
+      });
+    }
+  }
+  // One transaction for the whole save: the old code wrote the view and the
+  // view-missing rows in two, so a failure between them left a half-applied
+  // save.
+  writeChainPriorities(db, activeProfileId, finalRows, submittedIds);
 
   res.json({ success: true });
 });
@@ -659,21 +715,36 @@ fallbackRouter.post('/sort/:preset', (req: Request, res: Response) => {
   // first in current relative order, disabled rows after. Only priorities
   // move; enabled flags never change, and rows the chain never named are
   // left alone (they render as disabled rows at the tail either way).
+  // Pinned to the chain the page is showing (?profile=), like the PUT: the
+  // tidy asks for confirmation first, and between confirm and POST another
+  // chain could be activated — the tidy must land on the chain the user
+  // was looking at, not "whichever is active by now" (#1047 pattern).
   if (preset === 'enabled-first') {
-    const chainRows = (activeProfileId != null
-      ? db.prepare('SELECT model_db_id, priority, enabled FROM profile_models WHERE profile_id = ? ORDER BY priority ASC').all(activeProfileId)
-      : db.prepare('SELECT model_db_id, priority, enabled FROM fallback_config ORDER BY priority ASC').all()) as { model_db_id: number; priority: number; enabled: number }[];
+    let targetProfileId = activeProfileId;
+    const requestedRaw = req.query.profile;
+    if (requestedRaw !== undefined) {
+      const requested = Number.parseInt(String(requestedRaw), 10);
+      if (!Number.isInteger(requested) || requested <= 0
+        || !db.prepare('SELECT 1 FROM profiles WHERE id = ?').get(requested)) {
+        res.status(404).json({ error: { message: `no such profile: ${String(requestedRaw)}` } });
+        return;
+      }
+      targetProfileId = requested;
+    }
+    const chainRows = (targetProfileId != null
+      ? db.prepare('SELECT model_db_id, priority, enabled FROM profile_models WHERE profile_id = ? ORDER BY priority ASC, model_db_id ASC').all(targetProfileId)
+      : db.prepare('SELECT model_db_id, priority, enabled FROM fallback_config ORDER BY priority ASC, model_db_id ASC').all()) as { model_db_id: number; priority: number; enabled: number }[];
     const ordered = [
       ...chainRows.filter(r => r.enabled === 1),
       ...chainRows.filter(r => r.enabled !== 1),
     ];
-    const update = activeProfileId != null
+    const update = targetProfileId != null
       ? db.prepare('UPDATE profile_models SET priority = ? WHERE profile_id = ? AND model_db_id = ?')
       : db.prepare('UPDATE fallback_config SET priority = ? WHERE model_db_id = ?');
     db.transaction(() => {
       ordered.forEach((r, i) => {
         if (r.priority !== i + 1) {
-          if (activeProfileId != null) update.run(i + 1, activeProfileId, r.model_db_id);
+          if (targetProfileId != null) update.run(i + 1, targetProfileId, r.model_db_id);
           else update.run(i + 1, r.model_db_id);
         }
       });

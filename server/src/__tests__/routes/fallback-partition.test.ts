@@ -11,9 +11,11 @@ import { mintDashboardToken, isGatedApiPath } from '../helpers/auth.js';
 // to the last enabled slot, and `enabled-first` tidies a scattered chain in
 // one stable partition. Score mode shows enabled groups first (#318).
 //
-// The test chain lives on a platform no seeded model uses ('zztest'), with
-// one healthy key, so the four test rows are exactly the "displayed" set
-// (keyCount > 0) and seeded rows stay in the keyless tail.
+// The test chain lives on platforms no seeded model uses ('zztest' keyed,
+// 'zznokey' keyless), with one healthy zztest key, so the zztest rows are
+// exactly the "displayed" set (keyCount > 0) and the zznokey rows are the
+// keyless tail. The in-memory seed carries no other enabled models, so the
+// test rows ARE the whole view.
 let app: Express;
 let dashToken = '';
 let ids: Record<string, number>;
@@ -35,16 +37,16 @@ async function request(method: string, path: string, body?: unknown) {
   return { status: res.status, body: data };
 }
 
-function addModel(modelId: string): number {
+function addModel(modelId: string, platform = 'zztest'): number {
   const db = getDb();
   const inserted = db.prepare(`
     INSERT INTO models (platform, model_id, display_name, intelligence_rank, speed_rank, size_label, enabled)
-    VALUES ('zztest', ?, ?, 500, 500, 'Small', 1)
-  `).run(modelId, `Test ${modelId}`);
+    VALUES (?, ?, ?, 500, 500, 'Small', 1)
+  `).run(platform, modelId, `Test ${modelId}`);
   return Number(inserted.lastInsertRowid);
 }
 
-function seedChain(rows: { key: string; priority: number; enabled: boolean }[]) {
+function seedChain(rows: { key: string; priority: number; enabled: boolean; platform?: string }[]) {
   const db = getDb();
   const { encrypted, iv, authTag } = encrypt('test-key');
   db.prepare(`
@@ -53,7 +55,7 @@ function seedChain(rows: { key: string; priority: number; enabled: boolean }[]) 
   `).run(encrypted, iv, authTag);
   ids = {};
   for (const r of rows) {
-    const id = addModel(r.key);
+    const id = addModel(r.key, r.platform ?? 'zztest');
     ids[r.key] = id;
     db.prepare('INSERT INTO fallback_config (model_db_id, priority, enabled) VALUES (?, ?, ?)').run(
       id, r.priority, r.enabled ? 1 : 0,
@@ -61,10 +63,31 @@ function seedChain(rows: { key: string; priority: number; enabled: boolean }[]) 
   }
 }
 
+function seedProfileChain(profileId: number, rows: { key: string; priority: number; enabled: boolean; platform?: string }[]) {
+  const db = getDb();
+  const { encrypted, iv, authTag } = encrypt('test-key');
+  db.prepare(`
+    INSERT INTO api_keys (platform, label, encrypted_key, iv, auth_tag, status, enabled)
+    VALUES ('zztest', 'test', ?, ?, ?, 'healthy', 1)
+  `).run(encrypted, iv, authTag);
+  ids = {};
+  for (const r of rows) {
+    const id = addModel(r.key, r.platform ?? 'zztest');
+    ids[r.key] = id;
+    db.prepare('INSERT INTO profile_models (profile_id, model_db_id, priority, enabled) VALUES (?, ?, ?, ?)').run(
+      profileId, id, r.priority, r.enabled ? 1 : 0,
+    );
+  }
+}
+
 function chainOrder(): { modelDbId: number; priority: number; enabled: number }[] {
   return getDb().prepare(
-    'SELECT model_db_id AS modelDbId, priority, enabled FROM fallback_config WHERE model_db_id IN (SELECT id FROM models WHERE platform = \'zztest\') ORDER BY priority ASC',
+    'SELECT model_db_id AS modelDbId, priority, enabled FROM fallback_config WHERE model_db_id IN (SELECT id FROM models WHERE platform IN (\'zztest\', \'zznokey\')) ORDER BY priority ASC',
   ).all() as { modelDbId: number; priority: number; enabled: number }[];
+}
+
+function assertNoDuplicatePriorities(rows: { priority: number }[]) {
+  expect(new Set(rows.map(r => r.priority)).size).toBe(rows.length);
 }
 
 function profileOrder(profileId: number): { modelDbId: number; priority: number; enabled: number }[] {
@@ -73,8 +96,10 @@ function profileOrder(profileId: number): { modelDbId: number; priority: number;
   ).all(profileId) as { modelDbId: number; priority: number; enabled: number }[];
 }
 
+let profileSeq = 0;
+
 async function makeProfile(): Promise<number> {
-  const { status, body } = await request('POST', '/api/profiles', { name: 'partition-test', empty: true });
+  const { status, body } = await request('POST', '/api/profiles', { name: `partition-test-${++profileSeq}`, empty: true });
   expect(status).toBe(201);
   const id = body.id as number;
   getDb().prepare(
@@ -127,6 +152,31 @@ describe('planTogglePartition', () => {
       new Set(),
     );
     expect(order).toEqual([1, 3, 2, 4]);
+  });
+
+  it('empty chain returns null', () => {
+    expect(planTogglePartition([], new Map(), new Set())).toBeNull();
+  });
+
+  it('single-row chain: flipping the only row is a no-op', () => {
+    expect(planTogglePartition([1], new Map([[1, true]]), new Set([1]))).toBeNull();
+    expect(planTogglePartition([1], new Map([[1, false]]), new Set([1]))).toBeNull();
+  });
+
+  it('disabling one row of an all-enabled chain sinks it last', () => {
+    expect(planTogglePartition(
+      [1, 2, 3],
+      new Map([[1, true], [2, true], [3, true]]),
+      new Set([2]),
+    )).toEqual([1, 3, 2]);
+  });
+
+  it('enabling one row of an all-disabled chain rises it first', () => {
+    expect(planTogglePartition(
+      [1, 2, 3],
+      new Map([[1, false], [2, false], [3, false]]),
+      new Set([2]),
+    )).toEqual([2, 1, 3]);
   });
 });
 
@@ -219,6 +269,106 @@ describe('fallback partition via PUT /api/fallback', () => {
       [ids.a, 2],
       [ids.b, 3],
       [ids.d, 4],
+    ]);
+  });
+
+  it('a submitted flag flip for a catalog-disabled chain row is applied, not dropped (global mode)', async () => {
+    seedChain([
+      { key: 'a', priority: 1, enabled: true },
+      { key: 'x', priority: 2, enabled: true },
+      { key: 'b', priority: 3, enabled: true },
+    ]);
+    // x leaves the catalog after entering the chain: the view never shows it.
+    getDb().prepare('UPDATE models SET enabled = 0 WHERE id = ?').run(ids.x);
+    const { status } = await request('PUT', '/api/fallback', [
+      { modelDbId: ids.x, priority: 2, enabled: false },
+      { modelDbId: ids.b, priority: 3, enabled: false },
+    ]);
+    expect(status).toBe(200);
+    const rows = chainOrder();
+    // x's flip landed (not silently dropped), and no two rows share a priority.
+    expect(rows.map(r => [r.modelDbId, r.priority, r.enabled])).toEqual([
+      [ids.a, 1, 1],
+      [ids.b, 2, 0],
+      [ids.x, 3, 0],
+    ]);
+    assertNoDuplicatePriorities(rows);
+  });
+
+  it('a submitted flag flip for a catalog-disabled chain row is applied, not dropped (profile mode)', async () => {
+    const profileId = await makeProfile();
+    seedProfileChain(profileId, [
+      { key: 'a', priority: 1, enabled: true },
+      { key: 'x', priority: 2, enabled: true },
+      { key: 'b', priority: 3, enabled: true },
+    ]);
+    getDb().prepare('UPDATE models SET enabled = 0 WHERE id = ?').run(ids.x);
+    const { status } = await request('PUT', `/api/fallback?profile=${profileId}`, [
+      { modelDbId: ids.x, priority: 2, enabled: false },
+      { modelDbId: ids.b, priority: 3, enabled: false },
+    ]);
+    expect(status).toBe(200);
+    const rows = profileOrder(profileId);
+    expect(rows.map(r => [r.modelDbId, r.priority, r.enabled])).toEqual([
+      [ids.a, 1, 1],
+      [ids.b, 2, 0],
+      [ids.x, 3, 0],
+    ]);
+    assertNoDuplicatePriorities(rows);
+  });
+
+  it('toggling a keyed row does not move an untouched keyless row', async () => {
+    seedChain([
+      { key: 'a', priority: 1, enabled: true },
+      { key: 'b', priority: 2, enabled: true },
+      { key: 'x', priority: 3, enabled: true, platform: 'zznokey' },
+      { key: 'c', priority: 4, enabled: false },
+    ]);
+    // Drag-only save first: the keyless row sits between keyed rows on purpose.
+    const { status: dragStatus } = await request('PUT', '/api/fallback', [
+      { modelDbId: ids.a, priority: 1, enabled: true },
+      { modelDbId: ids.b, priority: 2, enabled: true },
+      { modelDbId: ids.x, priority: 3, enabled: true },
+      { modelDbId: ids.c, priority: 4, enabled: false },
+    ]);
+    expect(dragStatus).toBe(200);
+    expect(chainOrder().map(r => [r.modelDbId, r.priority])).toEqual([
+      [ids.a, 1],
+      [ids.b, 2],
+      [ids.x, 3],
+      [ids.c, 4],
+    ]);
+    // Toggle a off: a sinks past b, but x keeps its slot — a toggle moves
+    // only the displayed rows, never an untouched row.
+    const { status } = await request('PUT', '/api/fallback', [
+      { modelDbId: ids.a, priority: 1, enabled: false },
+    ]);
+    expect(status).toBe(200);
+    expect(chainOrder().map(r => [r.modelDbId, r.priority, r.enabled])).toEqual([
+      [ids.b, 1, 1],
+      [ids.a, 2, 0],
+      [ids.x, 3, 1],
+      [ids.c, 4, 0],
+    ]);
+  });
+
+  it('enabling a keyless row flips its flag but keeps its slot', async () => {
+    seedChain([
+      { key: 'a', priority: 1, enabled: true },
+      { key: 'b', priority: 2, enabled: false },
+      { key: 'x', priority: 3, enabled: false, platform: 'zznokey' },
+    ]);
+    // The partition invariant covers displayed (keyed) rows; a keyless row
+    // keeps its dragged slot even when its own flag flips — the one-time
+    // `enabled-first` tidy restores full-chain order.
+    const { status } = await request('PUT', '/api/fallback', [
+      { modelDbId: ids.x, priority: 3, enabled: true },
+    ]);
+    expect(status).toBe(200);
+    expect(chainOrder().map(r => [r.modelDbId, r.priority, r.enabled])).toEqual([
+      [ids.a, 1, 1],
+      [ids.b, 2, 0],
+      [ids.x, 3, 1],
     ]);
   });
 
@@ -357,6 +507,46 @@ describe('POST /api/fallback/sort/enabled-first', () => {
       [ids.d, 4, 0],
     ]);
     expect(chainOrder()).toEqual(globalBefore);
+  });
+
+  it('enabled-first with ?profile= tidies only the pinned chain', async () => {
+    const p1 = await makeProfile();
+    seedProfileChain(p1, [
+      { key: 'a', priority: 1, enabled: true },
+      { key: 'b', priority: 2, enabled: false },
+      { key: 'c', priority: 3, enabled: true },
+    ]);
+    const p1ids = { ...ids };
+    const p2 = await makeProfile();
+    seedProfileChain(p2, [
+      { key: 'd', priority: 1, enabled: false },
+      { key: 'e', priority: 2, enabled: true },
+      { key: 'f', priority: 3, enabled: false },
+    ]);
+    const p2ids = { ...ids };
+    // Point the active chain back at p1; the tidy is pinned to p2.
+    getDb().prepare(
+      `INSERT INTO settings (key, value) VALUES ('active_profile_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    ).run(String(p1));
+    const { status } = await request('POST', `/api/fallback/sort/enabled-first?profile=${p2}`);
+    expect(status).toBe(200);
+    expect(profileOrder(p2).map(r => [r.modelDbId, r.priority, r.enabled])).toEqual([
+      [p2ids.e, 1, 1],
+      [p2ids.d, 2, 0],
+      [p2ids.f, 3, 0],
+    ]);
+    // p1 (the active chain) is untouched by the pinned tidy.
+    expect(profileOrder(p1).map(r => [r.modelDbId, r.priority, r.enabled])).toEqual([
+      [p1ids.a, 1, 1],
+      [p1ids.b, 2, 0],
+      [p1ids.c, 3, 1],
+    ]);
+  });
+
+  it('enabled-first with an unknown ?profile= 404s', async () => {
+    const { status, body } = await request('POST', '/api/fallback/sort/enabled-first?profile=99999');
+    expect(status).toBe(404);
+    expect(body.error.message).toContain('99999');
   });
 
   it('unknown preset still 400s and names the new preset', async () => {

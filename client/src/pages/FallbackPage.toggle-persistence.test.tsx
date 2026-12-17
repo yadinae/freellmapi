@@ -299,6 +299,136 @@ describe('FallbackPage per-model "On" switch persistence (#2024)', () => {
     expect(getSwitches()[0].getAttribute('aria-checked')).toBe('true')
   })
 
+describe('FallbackPage tidy enabled-first button (#317)', () => {
+  function findButton(label: string): HTMLButtonElement {
+    const found = Array.from(container.querySelectorAll('button')).find(b => b.textContent === label)
+    if (!found) throw new Error(`no button labelled ${label}`)
+    return found as HTMLButtonElement
+  }
+
+  it('asks first, then tidies the pinned chain and clears staged edits', async () => {
+    let serverEntries: FallbackEntry[] = [
+      makeEntry({ modelDbId: 101, modelId: 'gemini-3.8-flash', displayName: 'Gemini 3.8 Flash', priority: 1, enabled: false }),
+      makeEntry({ modelDbId: 102, modelId: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', priority: 2, enabled: true }),
+    ]
+    const sortCalls: string[] = []
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/profiles/active') return { activeProfileId: 7 }
+      if (url === '/api/fallback?profile=7' && (!init || !init.method || init.method === 'GET')) {
+        return serverEntries.map(e => ({ ...e }))
+      }
+      if (url === '/api/fallback/sort/enabled-first?profile=7' && init?.method === 'POST') {
+        sortCalls.push(url)
+        serverEntries = [...serverEntries.filter(e => e.enabled), ...serverEntries.filter(e => !e.enabled)]
+        return { success: true, preset: 'enabled-first' }
+      }
+      if (url === '/api/fallback/routing') return { strategy: 'balanced', scores: [] }
+      if (url === '/api/fallback/token-usage') return { totalBudget: 0, totalUsed: 0, models: [] }
+      if (url === '/api/fallback/rate-limit-usage') return { rows: [] }
+      return {}
+    })
+
+    await mountPage()
+    // Stage a bulk edit first: the tidy must discard it.
+    act(() => { findButton('Disable all').click() })
+    await flush()
+    expect(container.textContent).toContain('Save changes')
+
+    act(() => { findButton('Enabled first').click() })
+    await flush()
+    // The tidy is async (confirm → POST → invalidate → refetch): wait until
+    // the staged bar is actually gone instead of asserting mid-flight.
+    await vi.waitFor(() => {
+      expect(container.textContent).not.toContain('Save changes')
+    })
+
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    // Pinned to the chain on screen, like save/toggle.
+    expect(sortCalls).toEqual(['/api/fallback/sort/enabled-first?profile=7'])
+    expect(getSwitchByName('Gemini 3.8 Flash').getAttribute('aria-checked')).toBe('false')
+    expect(getSwitchByName('Gemini 2.5 Flash').getAttribute('aria-checked')).toBe('true')
+    // The server-side order is tidied (enabled first).
+    expect(serverEntries.map(e => e.modelDbId)).toEqual([102, 101])
+    confirmSpy.mockRestore()
+  })
+
+  it('does nothing when the confirm is dismissed', async () => {
+    const serverEntries: FallbackEntry[] = [
+      makeEntry({ modelDbId: 101, modelId: 'gemini-3.8-flash', displayName: 'Gemini 3.8 Flash', priority: 1, enabled: false }),
+      makeEntry({ modelDbId: 102, modelId: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', priority: 2, enabled: true }),
+    ]
+    const sortCalls: string[] = []
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/profiles/active') return { activeProfileId: 7 }
+      if (url === '/api/fallback?profile=7' && (!init || !init.method || init.method === 'GET')) {
+        return serverEntries.map(e => ({ ...e }))
+      }
+      if (url.startsWith('/api/fallback/sort/') && init?.method === 'POST') {
+        sortCalls.push(url)
+        return { success: true, preset: 'enabled-first' }
+      }
+      if (url === '/api/fallback/routing') return { strategy: 'balanced', scores: [] }
+      if (url === '/api/fallback/token-usage') return { totalBudget: 0, totalUsed: 0, models: [] }
+      if (url === '/api/fallback/rate-limit-usage') return { rows: [] }
+      return {}
+    })
+
+    await mountPage()
+    act(() => { findButton('Disable all').click() })
+    await flush()
+    expect(container.textContent).toContain('Save changes')
+
+    act(() => { findButton('Enabled first').click() })
+    await flush()
+
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    expect(sortCalls).toEqual([])
+    // The staged bulk edit is still pending.
+    expect(container.textContent).toContain('Save changes')
+    confirmSpy.mockRestore()
+  })
+
+  it('disables the button while the tidy is pending', async () => {
+    const serverEntries: FallbackEntry[] = [
+      makeEntry({ modelDbId: 101, modelId: 'gemini-3.8-flash', displayName: 'Gemini 3.8 Flash', priority: 1, enabled: false }),
+      makeEntry({ modelDbId: 102, modelId: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', priority: 2, enabled: true }),
+    ]
+    let resolveSort: (() => void) | null = null
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/profiles/active') return { activeProfileId: 7 }
+      if (url === '/api/fallback?profile=7' && (!init || !init.method || init.method === 'GET')) {
+        return serverEntries.map(e => ({ ...e }))
+      }
+      if (url === '/api/fallback/sort/enabled-first?profile=7' && init?.method === 'POST') {
+        await new Promise<void>(resolve => { resolveSort = resolve })
+        return { success: true, preset: 'enabled-first' }
+      }
+      if (url === '/api/fallback/routing') return { strategy: 'balanced', scores: [] }
+      if (url === '/api/fallback/token-usage') return { totalBudget: 0, totalUsed: 0, models: [] }
+      if (url === '/api/fallback/rate-limit-usage') return { rows: [] }
+      return {}
+    })
+
+    await mountPage()
+    expect(findButton('Enabled first').disabled).toBe(false)
+
+    act(() => { findButton('Enabled first').click() })
+    await flush(2)
+    expect(findButton('Enabled first').disabled).toBe(true)
+
+    act(() => { resolveSort!() })
+    await flush()
+    expect(findButton('Enabled first').disabled).toBe(false)
+    confirmSpy.mockRestore()
+  })
+})
+
   it('keeps an unsaved bulk edit staged instead of committing it with a switch', async () => {
     const serverEntries: FallbackEntry[] = [
       makeEntry({ modelDbId: 101, modelId: 'gemini-3.8-flash', displayName: 'Gemini 3.8 Flash', priority: 1, enabled: true }),

@@ -191,10 +191,13 @@ export default function FallbackPage() {
   // whole chain, so it asks first. On success the chain query is
   // invalidated (a tidy flips no flags, so a refetch can only show the old
   // order, never wrong toggles) and staged edits are discarded: they were
-  // made against the pre-tidy order.
+  // made against the pre-tidy order. Pinned to the chain on screen
+  // (?profile=), like save/toggle: between confirm and POST another chain
+  // could be activated, and the tidy must land on the chain the user was
+  // looking at.
   const tidyMutation = useMutation({
     mutationFn: () =>
-      apiFetch('/api/fallback/sort/enabled-first', { method: 'POST' }),
+      apiFetch(activeProfileId != null ? `/api/fallback/sort/enabled-first?profile=${activeProfileId}` : '/api/fallback/sort/enabled-first', { method: 'POST' }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['fallback'] })
       setLocalEntries(null)

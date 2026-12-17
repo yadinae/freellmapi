@@ -493,6 +493,49 @@ describe('enabled-first in score mode (#318)', () => {
     expect(buildGroups(off, false).map(g => g.members[0].modelDbId)).toEqual([2, 1])
   })
 
+  it('depleted members stay last inside their group while groups keep score order per side', () => {
+    const rows = [
+      // g1: top-score member depleted, other member live — group is enabled,
+      // not fully depleted, so it leads the enabled side on score.
+      chainRow(1, { score: 0.9, groupKey: 'g1', displayName: 'Shared' }),
+      chainRow(2, { score: 0.5, groupKey: 'g1', displayName: 'Shared' }),
+      // g2: disabled group, top-score member depleted.
+      chainRow(3, { score: 0.8, enabled: false, groupKey: 'g2', displayName: 'Other' }),
+      chainRow(4, { score: 0.7, enabled: false, groupKey: 'g2', displayName: 'Other' }),
+      chainRow(5, { score: 0.6 }),
+      chainRow(6, { score: 0.95, enabled: false }),
+    ]
+    const usage = new Map([
+      [1, usageRow(1, { rpm: { used: 30, limit: 30 } })],
+      [3, usageRow(3, { rpm: { used: 30, limit: 30 } })],
+    ])
+    const groups = buildGroups(rows, false, usage)
+    // Enabled side first (g1 on score, then solo 5); disabled side after
+    // (solo 6 on score, then g2) — the high-score disabled solo never jumps
+    // the enabled groups.
+    expect(groups.map(g => g.key)).toEqual(['g1', 'solo:5', 'solo:6', 'g2'])
+    // Inside each group the depleted member stays last, on its own side.
+    expect(groups[0].members.map(m => m.modelDbId)).toEqual([2, 1])
+    expect(groups[3].members.map(m => m.modelDbId)).toEqual([4, 3])
+  })
+
+  it('a fully depleted enabled group never sinks below a disabled group', () => {
+    const rows = [
+      chainRow(7, { score: 0.85, groupKey: 'g3', displayName: 'Tired' }),
+      chainRow(8, { score: 0.4, groupKey: 'g3', displayName: 'Tired' }),
+      chainRow(9, { score: 0.3, enabled: false }),
+    ]
+    const usage = new Map([
+      [7, usageRow(7, { rpm: { used: 30, limit: 30 } })],
+      [8, usageRow(8, { rpm: { used: 30, limit: 30 } })],
+    ])
+    const groups = buildGroups(rows, false, usage)
+    // The depleted-group sink runs before the enabled-first pass, and the
+    // enabled-first pass is stable: g3 stays on the enabled side.
+    expect(groups.map(g => g.key)).toEqual(['g3', 'solo:9'])
+    expect(groups[0].members.map(m => m.modelDbId)).toEqual([7, 8])
+  })
+
   it('a row without an enabled flag counts as enabled', () => {
     // A row whose enabled flag is genuinely absent (e.g. an older cached
     // entry) must be treated as enabled, not sink to the disabled block.
