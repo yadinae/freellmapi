@@ -431,6 +431,21 @@ export function isGroupDepleted(
   return members.length > 0 && members.every(m => isMemberDepleted(rateUsage.get(m.modelDbId)))
 }
 
+// ── Enabled-first ordering in score mode (OpenLLM PR #318, ported 2026-12-17) ──
+// A row with no enabled flag counts as enabled (fail-open): older payloads
+// and test fixtures omit it, and only an explicit false means "off".
+function isRowEnabled(m: Row): boolean {
+  return m.enabled !== false
+}
+
+// A group counts as enabled when ANY member is — one live provider keeps the
+// logical model in the enabled partition. Mirrors the server's flat-row
+// partition (the chain itself is stored enabled-first by the toggle/tidy
+// rules), which splits rows before this grouping re-sorts them.
+function isGroupEnabled(members: readonly Row[]): boolean {
+  return members.some(isRowEnabled)
+}
+
 export const platformColors: Record<string, string> = {
   google:      '#4285f4',
   groq:        '#f55036',
@@ -585,6 +600,15 @@ export function buildGroups(
     const depleted = (m: Row) => isMemberDepleted(rateUsage.get(m.modelDbId))
     for (const g of groups) g.members.sort((a, b) => Number(depleted(a)) - Number(depleted(b)))
     groups.sort((a, b) => Number(isGroupDepleted(a.members, rateUsage)) - Number(isGroupDepleted(b.members, rateUsage)))
+  }
+  // Score mode ranks by score alone, so a high-score disabled model would sit
+  // above every enabled one. Split enabled-first (stable, within each side
+  // the score order above survives; depleted stays at the bottom of its own
+  // side and never crosses the enabled boundary). Manual mode is untouched:
+  // the visible order there is the operator's explicit drag-arranged ladder.
+  if (!isManual) {
+    for (const g of groups) g.members.sort((a, b) => Number(isRowEnabled(b)) - Number(isRowEnabled(a)))
+    groups.sort((a, b) => Number(isGroupEnabled(b.members)) - Number(isGroupEnabled(a.members)))
   }
   return groups
 }

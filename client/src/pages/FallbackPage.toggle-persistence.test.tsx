@@ -112,6 +112,14 @@ function getSwitches(): HTMLButtonElement[] {
   return Array.from(container.querySelectorAll('[data-slot="switch"]')) as HTMLButtonElement[]
 }
 
+// Score mode shows enabled groups first (#318), so a switch's index is not
+// its chain position: find a model's switch by the display name in its row.
+function getSwitchByName(name: string): HTMLButtonElement {
+  const found = getSwitches().find(s => s.closest('tr')?.textContent?.includes(name))
+  if (!found) throw new Error(`no switch for ${name}`)
+  return found
+}
+
 describe('FallbackPage per-model "On" switch persistence (#2024)', () => {
   it('sends PUT /api/fallback immediately when toggled and survives a reload', async () => {
     let serverEntries: FallbackEntry[] = [
@@ -144,11 +152,11 @@ describe('FallbackPage per-model "On" switch persistence (#2024)', () => {
     await mountPage()
     const switchesBefore = getSwitches()
     expect(switchesBefore).toHaveLength(2)
-    expect(switchesBefore[0].getAttribute('aria-checked')).toBe('false')
-    expect(switchesBefore[1].getAttribute('aria-checked')).toBe('true')
+    expect(getSwitchByName('Gemini 3.8 Flash').getAttribute('aria-checked')).toBe('false')
+    expect(getSwitchByName('Gemini 2.5 Flash').getAttribute('aria-checked')).toBe('true')
 
     // Click the first model's "On" switch — no separate Save click required.
-    act(() => { switchesBefore[0].click() })
+    act(() => { getSwitchByName('Gemini 3.8 Flash').click() })
     await flush()
 
     // Only the clicked row, at its saved priority, pinned to the shown chain.
@@ -161,10 +169,9 @@ describe('FallbackPage per-model "On" switch persistence (#2024)', () => {
     root = createRoot(container)
     await mountPage()
 
-    const switchesAfter = getSwitches()
-    expect(switchesAfter).toHaveLength(2)
-    expect(switchesAfter[0].getAttribute('aria-checked')).toBe('true')
-    expect(switchesAfter[1].getAttribute('aria-checked')).toBe('true')
+    expect(getSwitches()).toHaveLength(2)
+    expect(getSwitchByName('Gemini 3.8 Flash').getAttribute('aria-checked')).toBe('true')
+    expect(getSwitchByName('Gemini 2.5 Flash').getAttribute('aria-checked')).toBe('true')
   })
 
   it('preserves all toggles when two switches are clicked before the first PUT settles', async () => {
@@ -200,12 +207,11 @@ describe('FallbackPage per-model "On" switch persistence (#2024)', () => {
     })
 
     await mountPage()
-    const switches = getSwitches()
 
     // Click switch 1 (off -> on) and immediately click switch 2 (on -> off).
-    act(() => { switches[0].click() })
+    act(() => { getSwitchByName('Gemini 3.8 Flash').click() })
     await flush(2)
-    act(() => { getSwitches()[1].click() })
+    act(() => { getSwitchByName('Gemini 2.5 Flash').click() })
     await flush(2)
 
     // Resolve the queued PUTs in order.

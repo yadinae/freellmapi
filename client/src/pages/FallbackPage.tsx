@@ -186,6 +186,27 @@ export default function FallbackPage() {
     },
   })
 
+  // One-time tidy (OpenLLM PR #317, ported 2026-12-17): stable-partition
+  // the chain — enabled rows first, disabled rows after. It reorders the
+  // whole chain, so it asks first. On success the chain query is
+  // invalidated (a tidy flips no flags, so a refetch can only show the old
+  // order, never wrong toggles) and staged edits are discarded: they were
+  // made against the pre-tidy order.
+  const tidyMutation = useMutation({
+    mutationFn: () =>
+      apiFetch('/api/fallback/sort/enabled-first', { method: 'POST' }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['fallback'] })
+      setLocalEntries(null)
+    },
+  })
+
+  function handleTidyEnabledFirst() {
+    if (tidyMutation.isPending) return
+    if (!window.confirm(t('models.tidyEnabledFirstConfirm'))) return
+    tidyMutation.mutate()
+  }
+
   // Per-model "On" switches persist immediately (#2024), like the switches on a
   // model's own page. Only the toggled rows are sent, at their SAVED priority:
   // PUT /api/fallback upserts row by row, so a partial list leaves the rest of
@@ -696,6 +717,15 @@ export default function FallbackPage() {
                     </button>
                   </Tooltip>
                 </div>
+                <Tooltip text={t('models.tidyEnabledFirstHint')}>
+                  <button
+                    onClick={handleTidyEnabledFirst}
+                    disabled={tidyMutation.isPending}
+                    className="rounded-lg border px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent"
+                  >
+                    {t('models.tidyEnabledFirst')}
+                  </button>
+                </Tooltip>
               </div>
             </div>
 

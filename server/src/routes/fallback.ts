@@ -209,6 +209,43 @@ ${MODEL_JOINS}
     ORDER BY fc.priority ASC
 `;
 
+// Count usable keys per platform — enabled AND healthy/unknown status. Unified
+// with /token-usage and the routing scorer (#456) so budget pooling is computed
+// from the same key set everywhere (a disabled or invalid key adds no capacity).
+// Custom endpoints pool keys per base_url, not across all custom providers.
+function loadKeyCountMaps(db: ReturnType<typeof getDb>): {
+  keyCountMap: Map<string, number>;
+  customScopeKeyCount: Map<string, number>;
+} {
+  const keyCounts = db.prepare(`
+    SELECT platform, COUNT(*) as count
+    FROM api_keys WHERE enabled = 1 AND status IN ('healthy', 'unknown')
+    GROUP BY platform
+  `).all() as { platform: string; count: number }[];
+  const keyCountMap = new Map(keyCounts.map(k => [k.platform, k.count]));
+
+  const customScopeKeyCount = new Map<string, number>();
+  for (const row of db.prepare(`
+    SELECT base_url, COUNT(*) as count
+    FROM api_keys
+    WHERE platform = 'custom' AND enabled = 1 AND status IN ('healthy', 'unknown') AND base_url IS NOT NULL
+    GROUP BY base_url
+  `).all() as { base_url: string; count: number }[]) {
+    const scope = endpointScopeForBaseUrl(row.base_url);
+    if (scope) customScopeKeyCount.set(scope, (customScopeKeyCount.get(scope) ?? 0) + row.count);
+  }
+  return { keyCountMap, customScopeKeyCount };
+}
+
+function rowKeyCountFor(
+  r: { platform: string; endpoint_scope?: string | null },
+  maps: { keyCountMap: Map<string, number>; customScopeKeyCount: Map<string, number> },
+): number {
+  return r.platform === 'custom' && r.endpoint_scope
+    ? (maps.customScopeKeyCount.get(r.endpoint_scope) ?? 0)
+    : (maps.keyCountMap.get(r.platform) ?? 0);
+}
+
 /**
  * Order a chain-scoped catalog read and give every row a priority.
  *
@@ -259,27 +296,7 @@ fallbackRouter.get('/', (req: Request, res: Response) => {
     ? orderProfileRows(db.prepare(PROFILE_CHAIN_SQL).all(activeProfileId) as any[])
     : db.prepare(GLOBAL_CHAIN_SQL).all() as any[];
 
-  // Count usable keys per platform — enabled AND healthy/unknown status. Unified
-  // with /token-usage and the routing scorer (#456) so budget pooling is computed
-  // from the same key set everywhere (a disabled or invalid key adds no capacity).
-  const keyCounts = db.prepare(`
-    SELECT platform, COUNT(*) as count
-    FROM api_keys WHERE enabled = 1 AND status IN ('healthy', 'unknown')
-    GROUP BY platform
-  `).all() as { platform: string; count: number }[];
-  const keyCountMap = new Map(keyCounts.map(k => [k.platform, k.count]));
-
-  // Custom endpoints pool keys per base_url, not across all custom providers.
-  const customScopeKeyCount = new Map<string, number>();
-  for (const row of db.prepare(`
-    SELECT base_url, COUNT(*) as count
-    FROM api_keys
-    WHERE platform = 'custom' AND enabled = 1 AND status IN ('healthy', 'unknown') AND base_url IS NOT NULL
-    GROUP BY base_url
-  `).all() as { base_url: string; count: number }[]) {
-    const scope = endpointScopeForBaseUrl(row.base_url);
-    if (scope) customScopeKeyCount.set(scope, (customScopeKeyCount.get(scope) ?? 0) + row.count);
-  }
+  const { keyCountMap, customScopeKeyCount } = loadKeyCountMaps(db);
 
   // Get current dynamic penalties
   const penalties = getAllPenalties();
@@ -298,9 +315,7 @@ fallbackRouter.get('/', (req: Request, res: Response) => {
   res.json(rows.map(r => {
     const penalty = penaltyMap.get(r.model_db_id);
     const group = groupByDbId.get(r.model_db_id);
-    const rowKeyCount = r.platform === 'custom' && r.endpoint_scope
-      ? (customScopeKeyCount.get(r.endpoint_scope) ?? 0)
-      : (keyCountMap.get(r.platform) ?? 0);
+    const rowKeyCount = rowKeyCountFor(r, { keyCountMap, customScopeKeyCount });
     return {
       modelDbId: r.model_db_id,
       groupKey: group?.groupKey,
@@ -384,6 +399,129 @@ function knownModelIds(db: ReturnType<typeof getDb>): Set<number> {
   return new Set((db.prepare('SELECT id FROM models').all() as { id: number }[]).map(m => m.id));
 }
 
+/**
+ * Disable-sink / enable-rise partition (OpenLLM PR #317, ported 2026-12-17).
+ *
+ * The chain invariant: enabled rows first, disabled rows after, each side
+ * keeping its relative order. Toggling a row moves ONLY that row to the
+ * boundary-adjacent side — rows the operation did not touch never move
+ * (fixing pre-existing scattered rows is the one-time `enabled-first`
+ * tidy, not a toggle). Stable 4-way key over the base order:
+ * enabled-untouched (0), newly enabled (1), newly disabled (2),
+ * disabled-untouched (3). So a disable lands right after the last
+ * enabled row (top of the disabled block) and an enable lands right
+ * before the first disabled row (last enabled row); a row already
+ * adjacent to the boundary stays put.
+ *
+ * With an empty toggled set the same key degrades to the plain 2-way
+ * partition the tidy uses. Returns the new id order, or null when the
+ * order already matches (no-op — nothing to write).
+ */
+export function planTogglePartition(
+  baseOrder: number[],
+  enabledById: Map<number, boolean>,
+  toggledIds: ReadonlySet<number>,
+): number[] | null {
+  const key = (id: number) =>
+    enabledById.get(id) === true
+      ? (toggledIds.has(id) ? 1 : 0)
+      : (toggledIds.has(id) ? 2 : 3);
+  const order = [...baseOrder].sort((a, b) => key(a) - key(b));
+  if (order.every((id, i) => id === baseOrder[i])) return null;
+  return order;
+}
+
+interface ChainViewRow {
+  modelDbId: number;
+  platform: string;
+  endpointScope: string | null;
+  /** Display priority: stored, or numbered after the last stored row for rest rows. */
+  priority: number;
+  /** Display enabled flag: stored, or false for rest rows. */
+  enabled: boolean;
+  storedPriority: number | null;
+  storedEnabled: boolean | null;
+  keyCount: number;
+}
+
+/**
+ * Load the whole catalog seen through one chain, in display order, keeping
+ * the stored (priority, enabled) alongside the display values — the PUT
+ * handler needs both to tell a toggled row from an untouched one.
+ * Rest rows (never named by the chain) carry storedPriority null.
+ */
+function loadChainView(db: ReturnType<typeof getDb>, activeProfileId: number | null): ChainViewRow[] {
+  const maps = loadKeyCountMaps(db);
+  if (activeProfileId != null) {
+    const rows = db.prepare(PROFILE_CHAIN_SQL).all(activeProfileId) as any[];
+    const inChain = rows.filter(r => r.chain_priority != null);
+    const rest = rows.filter(r => r.chain_priority == null);
+    inChain.sort((a, b) => a.chain_priority - b.chain_priority || a.model_db_id - b.model_db_id);
+    rest.sort((a, b) =>
+      (a.catalog_priority ?? Number.MAX_SAFE_INTEGER) - (b.catalog_priority ?? Number.MAX_SAFE_INTEGER)
+      || a.model_db_id - b.model_db_id);
+    const maxStored = inChain.length ? inChain[inChain.length - 1].chain_priority : 0;
+    return [
+      ...inChain.map(r => ({
+        modelDbId: r.model_db_id, platform: r.platform, endpointScope: r.endpoint_scope ?? null,
+        priority: r.chain_priority, enabled: r.chain_enabled === 1,
+        storedPriority: r.chain_priority, storedEnabled: r.chain_enabled === 1,
+        keyCount: rowKeyCountFor(r, maps),
+      })),
+      ...rest.map((r, i) => ({
+        modelDbId: r.model_db_id, platform: r.platform, endpointScope: r.endpoint_scope ?? null,
+        priority: maxStored + 1 + i, enabled: false,
+        storedPriority: null, storedEnabled: null,
+        keyCount: rowKeyCountFor(r, maps),
+      })),
+    ];
+  }
+  return (db.prepare(GLOBAL_CHAIN_SQL).all() as any[]).map(r => ({
+    modelDbId: r.model_db_id, platform: r.platform, endpointScope: r.endpoint_scope ?? null,
+    priority: r.priority, enabled: r.enabled === 1,
+    storedPriority: r.priority, storedEnabled: r.enabled === 1,
+    keyCount: rowKeyCountFor(r, maps),
+  }));
+}
+
+/**
+ * Rewrite stored priorities for a final row order — the same write shape as
+ * the old PUT: profile rows are upserted, legacy rows UPDATEd (priority and
+ * enabled together), rows whose stored (priority, enabled) already matches
+ * are skipped. Rest rows (no stored priority — the chain never named them)
+ * are written only when the caller saved them explicitly (explicitIds), so
+ * a reorder never pulls an unnamed row into the chain on its own.
+ */
+function writeChainPriorities(
+  db: ReturnType<typeof getDb>,
+  activeProfileId: number | null,
+  rows: Array<{
+    modelDbId: number; priority: number; enabled: boolean;
+    storedPriority: number | null; storedEnabled: boolean | null;
+  }>,
+  explicitIds: ReadonlySet<number>,
+): void {
+  const upsert = db.prepare(`
+    INSERT INTO profile_models (profile_id, model_db_id, priority, enabled)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(profile_id, model_db_id)
+    DO UPDATE SET priority = excluded.priority, enabled = excluded.enabled
+  `);
+  const update = db.prepare('UPDATE fallback_config SET priority = ?, enabled = ? WHERE model_db_id = ?');
+  db.transaction(() => {
+    for (const r of rows) {
+      if (r.storedPriority == null && !explicitIds.has(r.modelDbId)) continue;
+      if (
+        r.storedPriority != null &&
+        r.storedPriority === r.priority &&
+        r.storedEnabled === r.enabled
+      ) continue;
+      if (activeProfileId != null) upsert.run(activeProfileId, r.modelDbId, r.priority, r.enabled ? 1 : 0);
+      else update.run(r.priority, r.enabled ? 1 : 0, r.modelDbId);
+    }
+  })();
+}
+
 // Update fallback chain (full replace)
 fallbackRouter.put('/', (req: Request, res: Response) => {
   const parsed = updateSchema.safeParse(req.body);
@@ -414,29 +552,83 @@ fallbackRouter.put('/', (req: Request, res: Response) => {
   // UPDATE-only write is why an empty chain could never gain its first model —
   // and why, having matched nothing, the edit was quietly redirected into the
   // single global table shared by every chain (#1021).
-  const writeAll = activeProfileId != null
-    ? (() => {
-        const known = knownModelIds(db);
-        const upsert = db.prepare(`
-          INSERT INTO profile_models (profile_id, model_db_id, priority, enabled)
-          VALUES (?, ?, ?, ?)
-          ON CONFLICT(profile_id, model_db_id)
-          DO UPDATE SET priority = excluded.priority, enabled = excluded.enabled
-        `);
-        return db.transaction(() => {
-          for (const entry of parsed.data) {
-            if (!known.has(entry.modelDbId)) continue;
-            upsert.run(activeProfileId, entry.modelDbId, entry.priority, entry.enabled ? 1 : 0);
-          }
-        });
-      })()
-    : (() => {
-        const update = db.prepare('UPDATE fallback_config SET priority = ?, enabled = ? WHERE model_db_id = ?');
-        return db.transaction(() => {
-          for (const entry of parsed.data) update.run(entry.priority, entry.enabled ? 1 : 0, entry.modelDbId);
-        });
-      })();
-  writeAll();
+  //
+  // Disable-sink / enable-rise (OpenLLM PR #317, ported 2026-12-17): a save
+  // that flips a row's enabled flag also moves that row to the
+  // boundary-adjacent side — disabled rows sink right after the last enabled
+  // row, enabled rows rise to the last enabled slot. The post-op order is
+  // computed in memory here from the stored chain, so a toggle that sends
+  // only its own rows still lands in the right place. A save that flips
+  // nothing keeps the submitted order verbatim (a drag-only save must not
+  // be rearranged). Keyless rows keep their tail spot after the chain.
+  const view = loadChainView(db, activeProfileId);
+  const viewById = new Map(view.map(r => [r.modelDbId, r]));
+  const entryById = new Map(parsed.data.map(e => [e.modelDbId, e]));
+  const postEnabled = new Map<number, boolean>();
+  const postPriority = new Map<number, number>();
+  for (const r of view) {
+    const e = entryById.get(r.modelDbId);
+    postEnabled.set(r.modelDbId, e ? e.enabled : r.enabled);
+    postPriority.set(r.modelDbId, e ? e.priority : r.priority);
+  }
+  const toggled = new Set<number>();
+  for (const [id, e] of entryById) {
+    const row = viewById.get(id);
+    if (row && row.enabled !== e.enabled) toggled.add(id);
+  }
+  // Base order: post-op priorities (a staged drag rides along), modelDbId
+  // tiebreak like the chain reads.
+  const baseOrder = [...view].sort(
+    (a, b) =>
+      (postPriority.get(a.modelDbId)! - postPriority.get(b.modelDbId)!) ||
+      (a.modelDbId - b.modelDbId),
+  );
+  const displayed = baseOrder.filter(r => r.keyCount > 0);
+  const tail = baseOrder.filter(r => r.keyCount === 0);
+  // The displayed/tail split only applies when a partition actually happens.
+  // A drag-only save (nothing toggled) must keep the submitted order verbatim
+  // — re-splitting it would silently undo a deliberate interleaving of keyed
+  // and keyless rows, and the old PUT wrote it verbatim (fallback.test.ts
+  // pins the full-chain reversal). Fixing a scattered stored order is the
+  // one-time `enabled-first` tidy, not a save. Note planTogglePartition
+  // returns null when the order already matches — that is still a partition
+  // (displayed first, tail after), not a verbatim save.
+  const partitioned = toggled.size > 0
+    ? planTogglePartition(
+        displayed.map(r => r.modelDbId),
+        postEnabled,
+        toggled,
+      )
+    : null;
+  const finalOrder = toggled.size > 0
+    ? [...(partitioned ?? displayed.map(r => r.modelDbId)), ...tail.map(r => r.modelDbId)]
+    : baseOrder.map(r => r.modelDbId);
+  const finalRows = finalOrder.map(id => viewById.get(id)!).map((r, i) => ({
+    modelDbId: r.modelDbId,
+    priority: i + 1,
+    enabled: postEnabled.get(r.modelDbId)!,
+    storedPriority: r.storedPriority,
+    storedEnabled: r.storedEnabled,
+  }));
+  writeChainPriorities(db, activeProfileId, finalRows, new Set(parsed.data.map(e => e.modelDbId)));
+  // Entries the view never had keep verbatim semantics (the profile path
+  // upserts them, the legacy UPDATE no-ops) — e.g. a submitted row for a
+  // catalog-disabled model.
+  if (activeProfileId != null) {
+    const known = knownModelIds(db);
+    const upsert = db.prepare(`
+      INSERT INTO profile_models (profile_id, model_db_id, priority, enabled)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(profile_id, model_db_id)
+      DO UPDATE SET priority = excluded.priority, enabled = excluded.enabled
+    `);
+    db.transaction(() => {
+      for (const e of parsed.data) {
+        if (viewById.has(e.modelDbId) || !known.has(e.modelDbId)) continue;
+        upsert.run(activeProfileId, e.modelDbId, e.priority, e.enabled ? 1 : 0);
+      }
+    })();
+  }
 
   res.json({ success: true });
 });
@@ -462,6 +654,34 @@ fallbackRouter.post('/sort/:preset', (req: Request, res: Response) => {
   let models: { id: number }[] = [];
   const activeProfileId = getActiveProfileId(db);
 
+  // `enabled-first` (OpenLLM PR #317, ported 2026-12-17) is the one-time
+  // tidy: stable-partition the rows already in the chain — enabled rows
+  // first in current relative order, disabled rows after. Only priorities
+  // move; enabled flags never change, and rows the chain never named are
+  // left alone (they render as disabled rows at the tail either way).
+  if (preset === 'enabled-first') {
+    const chainRows = (activeProfileId != null
+      ? db.prepare('SELECT model_db_id, priority, enabled FROM profile_models WHERE profile_id = ? ORDER BY priority ASC').all(activeProfileId)
+      : db.prepare('SELECT model_db_id, priority, enabled FROM fallback_config ORDER BY priority ASC').all()) as { model_db_id: number; priority: number; enabled: number }[];
+    const ordered = [
+      ...chainRows.filter(r => r.enabled === 1),
+      ...chainRows.filter(r => r.enabled !== 1),
+    ];
+    const update = activeProfileId != null
+      ? db.prepare('UPDATE profile_models SET priority = ? WHERE profile_id = ? AND model_db_id = ?')
+      : db.prepare('UPDATE fallback_config SET priority = ? WHERE model_db_id = ?');
+    db.transaction(() => {
+      ordered.forEach((r, i) => {
+        if (r.priority !== i + 1) {
+          if (activeProfileId != null) update.run(i + 1, activeProfileId, r.model_db_id);
+          else update.run(i + 1, r.model_db_id);
+        }
+      });
+    })();
+    res.json({ success: true, preset });
+    return;
+  }
+
   if (preset === 'budget') {
     const allModels = db.prepare(`SELECT id, monthly_token_budget, tpd_limit FROM models`).all() as any[];
     allModels.sort((a, b) => monthlyBudgetScore(b) - monthlyBudgetScore(a));
@@ -472,7 +692,7 @@ fallbackRouter.post('/sort/:preset', (req: Request, res: Response) => {
     // (the function object is truthy) and crash `prepare()` with a 500.
     const orderBy = Object.hasOwn(SORT_PRESETS, preset) ? SORT_PRESETS[preset] : undefined;
     if (!orderBy) {
-      res.status(400).json({ error: { message: `Unknown preset: ${preset}. Use: intelligence, speed, budget` } });
+      res.status(400).json({ error: { message: `Unknown preset: ${preset}. Use: intelligence, speed, budget, enabled-first` } });
       return;
     }
     models = db.prepare(`SELECT m.id FROM models m ORDER BY ${orderBy}`).all() as { id: number }[];

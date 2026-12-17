@@ -403,6 +403,116 @@ describe('depleted rows (#1015)', () => {
   })
 })
 
+// Score mode shows enabled models first (OpenLLM PR #318, ported 2026-12-17):
+// a high-score disabled model must not sit above enabled ones. Manual mode
+// is the operator's drag-arranged ladder and stays untouched.
+describe('enabled-first in score mode (#318)', () => {
+  function chainRow(modelDbId: number, over: Partial<Row> = {}): Row {
+    return {
+      modelDbId,
+      priority: modelDbId,
+      effectivePriority: modelDbId,
+      penalty: 0,
+      rateLimitHits: 0,
+      enabled: true,
+      platform: 'groq',
+      modelId: 'm' + modelDbId,
+      displayName: 'M' + modelDbId,
+      intelligenceRank: 50,
+      speedRank: 50,
+      sizeLabel: '',
+      monthlyTokenBudget: '',
+      supportsVision: false,
+      supportsTools: false,
+      keyCount: 1,
+      ...over,
+    } as Row
+  }
+
+  function usageRow(modelDbId: number, over: Partial<RateLimitUsageRow> = {}): RateLimitUsageRow {
+    return {
+      modelDbId,
+      platform: 'groq',
+      modelId: 'm' + modelDbId,
+      rpm: null,
+      rpd: null,
+      tpm: null,
+      ...over,
+    } as RateLimitUsageRow
+  }
+
+  it('a high-score disabled group sinks below enabled groups', () => {
+    const rows = [
+      chainRow(1, { score: 0.9, enabled: false }),
+      chainRow(2, { score: 0.5 }),
+      chainRow(3, { score: 0.4 }),
+    ]
+    const groups = buildGroups(rows, false)
+    expect(groups.map(g => g.members[0].modelDbId)).toEqual([2, 3, 1])
+  })
+
+  it('enabled members come first inside a group', () => {
+    const rows = [
+      chainRow(1, { score: 0.9, enabled: false, groupKey: 'g1', displayName: 'Shared' }),
+      chainRow(2, { score: 0.5, groupKey: 'g1', displayName: 'Shared' }),
+    ]
+    const [group] = buildGroups(rows, false)
+    expect(group.members.map(m => m.modelDbId)).toEqual([2, 1])
+  })
+
+  it('a group with any enabled member counts as enabled', () => {
+    const rows = [
+      chainRow(1, { score: 0.95, enabled: false, groupKey: 'g1', displayName: 'Shared' }),
+      chainRow(2, { score: 0.1, groupKey: 'g1', displayName: 'Shared' }),
+      chainRow(3, { score: 0.5 }),
+    ]
+    const groups = buildGroups(rows, false)
+    expect(groups.map(g => g.key)).toEqual(['g1', 'solo:3'])
+  })
+
+  it('depleted rows stay at the bottom of their own side and never cross the boundary', () => {
+    const rows = [
+      chainRow(1, { score: 0.9 }),
+      chainRow(2, { score: 0.8 }),
+      chainRow(3, { score: 0.7, enabled: false }),
+      chainRow(4, { score: 0.6, enabled: false }),
+    ]
+    const usage = new Map([
+      [1, usageRow(1, { rpm: { used: 30, limit: 30 } })],
+      [3, usageRow(3, { rpm: { used: 30, limit: 30 } })],
+    ])
+    const groups = buildGroups(rows, false, usage)
+    // Enabled first (2, then depleted 1), then disabled (4, then depleted 3).
+    expect(groups.map(g => g.members[0].modelDbId)).toEqual([2, 1, 4, 3])
+  })
+
+  it('all-enabled and all-disabled keep their score order', () => {
+    const on = [chainRow(1, { score: 0.5 }), chainRow(2, { score: 0.9 })]
+    expect(buildGroups(on, false).map(g => g.members[0].modelDbId)).toEqual([2, 1])
+    const off = [chainRow(1, { score: 0.5, enabled: false }), chainRow(2, { score: 0.9, enabled: false })]
+    expect(buildGroups(off, false).map(g => g.members[0].modelDbId)).toEqual([2, 1])
+  })
+
+  it('a row without an enabled flag counts as enabled', () => {
+    // A row whose enabled flag is genuinely absent (e.g. an older cached
+    // entry) must be treated as enabled, not sink to the disabled block.
+    const noFlag = chainRow(2, { score: 0.5 });
+    delete (noFlag as Partial<typeof noFlag>).enabled;
+    const rows = [chainRow(1, { score: 0.9, enabled: false }), noFlag]
+    const groups = buildGroups(rows, false)
+    expect(groups.map(g => g.members[0].modelDbId)).toEqual([2, 1])
+  })
+
+  it('manual mode is untouched by the enabled-first pass', () => {
+    const rows = [
+      chainRow(1, { priority: 1, score: 0.1, enabled: false }),
+      chainRow(2, { priority: 2, score: 0.9 }),
+    ]
+    const groups = buildGroups(rows, true)
+    expect(groups.map(g => g.members[0].modelDbId)).toEqual([1, 2])
+  })
+})
+
 describe('clampRankToIndex (#1317)', () => {
   const N = 10
   it('maps a typed 1-based rank to the 0-based index', () => {
