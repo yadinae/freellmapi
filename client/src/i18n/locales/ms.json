@@ -965,6 +965,13 @@
     "loadFailedTitle": "Tidak dapat memuatkan analitik",
     "loadFailedDescription": "Pelayan tidak menjawab. Data anda selamat."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "Log",
     "description": "Log pelayan secara langsung. Entri baharu masuk selagi halaman ini dibuka.",

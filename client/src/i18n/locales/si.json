@@ -965,6 +965,13 @@
     "loadFailedTitle": "විශ්ලේෂණ පූරණය කළ නොහැකි විය",
     "loadFailedDescription": "සේවාදායකය පිළිතුරු දුන්නේ නැත. ඔබේ දත්ත ආරක්ෂිතයි."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "ලොග",
     "description": "සජීවී සේවාදායක ලොගය. පිටුව විවෘතව ඇති අතරතුර නව ඇතුළත් කිරීම් පැමිණේ.",

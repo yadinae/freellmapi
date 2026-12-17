@@ -965,6 +965,13 @@
     "loadFailedTitle": "Impossibile caricare le statistiche",
     "loadFailedDescription": "Il server non ha risposto. I tuoi dati sono al sicuro."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "Log",
     "description": "Log del server in tempo reale. Le nuove voci arrivano mentre la pagina è aperta.",

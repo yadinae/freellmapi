@@ -965,6 +965,13 @@
     "loadFailedTitle": "ትንታኔዎቹን መጫን አልተቻለም",
     "loadFailedDescription": "ሰርቨሩ አልመለሰም። ውሂብዎ ደህንነቱ የተጠበቀ ነው።"
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "መዝገቦች",
     "description": "የቀጥታ የአገልጋይ መዝገብ። ገጹ ክፍት ሆኖ ሳለ አዲስ ግቤቶች እየገቡ ይሄዳሉ።",

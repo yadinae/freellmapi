@@ -965,6 +965,13 @@
     "loadFailedTitle": "Analitika se nije mogla učitati",
     "loadFailedDescription": "Poslužitelj nije odgovorio. Vaši su podaci sigurni."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "Logovi",
     "description": "Log servera uživo. Novi unosi pristižu dok je stranica otvorena.",

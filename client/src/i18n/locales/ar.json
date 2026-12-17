@@ -965,6 +965,13 @@
     "loadFailedTitle": "تعذّر تحميل التحليلات",
     "loadFailedDescription": "لم يستجب الخادم. بياناتك آمنة."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "السجلات",
     "description": "سجل الخادم المباشر. تصل الإدخالات الجديدة تباعًا ما دامت الصفحة مفتوحة.",

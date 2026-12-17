@@ -20,6 +20,7 @@ import { searchRouter } from './routes/search.js';
 import { decisionsRouter } from './routes/decisions.js';
 import { analyticsRouter } from './routes/analytics.js';
 import { healthRouter } from './routes/health.js';
+import { qualityBenchRouter } from './routes/quality-bench.js';
 import { freeTierRouter } from './routes/free-tier.js';
 import { settingsRouter } from './routes/settings.js';
 import { premiumRouter } from './routes/premium.js';
@@ -332,6 +333,11 @@ export function createApp(config?: Config) {
   app.use('/api/decisions', requireAuth, decisionsRouter);
   app.use('/api/analytics', requireAuth, analyticsRouter);
   app.use('/api/health', requireAuth, healthRouter);
+  // Quality micro-benchmark (Phase 4): read-only results + manual
+  // trigger. Dashboard-session gated like the rest of /api — bench
+  // results name providers and models, so the unified /v1 key must not
+  // open them.
+  app.use('/api/quality-bench', requireAuth, qualityBenchRouter);
   app.use('/api/free-tier', requireAuth, freeTierRouter);
   app.use('/api/settings', requireAuth, settingsRouter);
   app.use('/api/premium', requireAuth, premiumRouter);

@@ -965,6 +965,13 @@
     "loadFailedTitle": "无法加载分析数据",
     "loadFailedDescription": "服务器没有响应。你的数据是安全的。"
   },
+  "qualityBench": {
+    "title": "质量微基准",
+    "noRuns": "暂无基准运行，每周一 02:00 UTC 运行。",
+    "latestRun": "最近一次运行",
+    "passed": "通过",
+    "allFailStreak": "连续两轮全部任务失败——请先检查再信任该模型。"
+  },
   "logs": {
     "title": "日志",
     "description": "实时服务器日志。页面打开期间会持续接收新条目。",

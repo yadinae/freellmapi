@@ -965,6 +965,13 @@
     "loadFailedTitle": "無法載入分析資料",
     "loadFailedDescription": "伺服器沒有回應。你的資料是安全的。"
   },
+  "qualityBench": {
+    "title": "質量微基準",
+    "noRuns": "尚無基準運行，每週一 02:00 UTC 運行。",
+    "latestRun": "最近一次運行",
+    "passed": "通過",
+    "allFailStreak": "連續兩輪全部任務失敗——請先檢查再信任該模型。"
+  },
   "logs": {
     "title": "日誌",
     "description": "即時伺服器日誌。頁面開啟期間會持續接收新項目。",

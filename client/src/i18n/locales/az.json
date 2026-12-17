@@ -965,6 +965,13 @@
     "loadFailedTitle": "Analitika yüklənmədi",
     "loadFailedDescription": "Server cavab vermədi. Məlumatlarınız təhlükəsizdir."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "Loglar",
     "description": "Serverin canlı logu. Səhifə açıq olduqca yeni qeydlər gəlməkdə davam edir.",

@@ -965,6 +965,13 @@
     "loadFailedTitle": "एनालिटिक्स लोड नहीं हो सके",
     "loadFailedDescription": "सर्वर ने जवाब नहीं दिया। आपका डेटा सुरक्षित है।"
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "लॉग",
     "description": "लाइव सर्वर लॉग। पेज खुला रहने तक नई प्रविष्टियाँ आती रहती हैं।",

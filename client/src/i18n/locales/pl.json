@@ -965,6 +965,13 @@
     "loadFailedTitle": "Nie udało się wczytać analityki",
     "loadFailedDescription": "Serwer nie odpowiedział. Twoje dane są bezpieczne."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "Logi",
     "description": "Log serwera na żywo. Nowe wpisy pojawiają się na bieżąco, gdy strona jest otwarta.",

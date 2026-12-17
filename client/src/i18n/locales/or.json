@@ -965,6 +965,13 @@
     "loadFailedTitle": "ବିଶ୍ଳେଷଣ ଲୋଡ୍ ହୋଇପାରିଲା ନାହିଁ",
     "loadFailedDescription": "ସର୍ଭର ଉତ୍ତର ଦେଲା ନାହିଁ। ଆପଣଙ୍କ ଡାଟା ସୁରକ୍ଷିତ।"
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "ଲଗ",
     "description": "ଲାଇଭ ସର୍ଭର ଲଗ। ପୃଷ୍ଠା ଖୋଲା ଥିବା ସମୟରେ ନୂଆ ଏଣ୍ଟ୍ରିଗୁଡିକ ଆସୁଥାଏ।",

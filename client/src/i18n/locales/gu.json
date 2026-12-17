@@ -965,6 +965,13 @@
     "loadFailedTitle": "એનાલિટિક્સ લોડ ન થઈ શક્યા",
     "loadFailedDescription": "સર્વરે જવાબ ન આપ્યો. તમારો ડેટા સુરક્ષિત છે."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "લોગ",
     "description": "લાઇવ સર્વર લોગ. પેજ ખુલ્લું હોય ત્યાં સુધી નવી એન્ટ્રીઓ આવતી રહે છે.",

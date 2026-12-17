@@ -965,6 +965,13 @@
     "loadFailedTitle": "Analytiikkaa ei voitu ladata",
     "loadFailedDescription": "Palvelin ei vastannut. Tietosi ovat tallessa."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "Lokit",
     "description": "Palvelimen reaaliaikainen loki. Uudet merkinnät ilmestyvät näkyviin sivun ollessa auki.",

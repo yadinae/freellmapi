@@ -965,6 +965,13 @@
     "loadFailedTitle": "विश्लेषण लोड करता आले नाही",
     "loadFailedDescription": "सर्व्हरने उत्तर दिले नाही. तुमचा डेटा सुरक्षित आहे."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "लॉग",
     "description": "लाइव्ह सर्व्हर लॉग. पृष्ठ उघडे असेपर्यंत नवीन नोंदी येत राहतात.",

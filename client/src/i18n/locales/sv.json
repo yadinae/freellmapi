@@ -965,6 +965,13 @@
     "loadFailedTitle": "Det gick inte att läsa in analysen",
     "loadFailedDescription": "Servern svarade inte. Dina data är säkra."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "Loggar",
     "description": "Serverns logg i realtid. Nya poster strömmar in medan sidan är öppen.",

@@ -965,6 +965,13 @@
     "loadFailedTitle": "பகுப்பாய்வை ஏற்ற முடியவில்லை",
     "loadFailedDescription": "சேவையகம் பதிலளிக்கவில்லை. உங்கள் தரவு பாதுகாப்பாக உள்ளது."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "பதிவுகள்",
     "description": "நேரலை சேவையகப் பதிவு. பக்கம் திறந்திருக்கும் வரை புதிய பதிவுகள் வந்துகொண்டே இருக்கும்.",

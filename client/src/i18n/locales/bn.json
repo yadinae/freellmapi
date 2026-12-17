@@ -965,6 +965,13 @@
     "loadFailedTitle": "অ্যানালিটিক্স লোড করা যায়নি",
     "loadFailedDescription": "সার্ভার সাড়া দেয়নি। আপনার ডেটা নিরাপদ।"
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "লগ",
     "description": "লাইভ সার্ভার লগ। পৃষ্ঠাটি খোলা থাকা অবস্থায় নতুন এন্ট্রি আসতে থাকে।",

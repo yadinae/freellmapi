@@ -965,6 +965,13 @@
     "loadFailedTitle": "분석을 불러오지 못했습니다",
     "loadFailedDescription": "서버가 응답하지 않았습니다. 데이터는 안전합니다."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "로그",
     "description": "실시간 서버 로그입니다. 페이지가 열려 있는 동안 새 항목이 계속 들어옵니다.",

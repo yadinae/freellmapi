@@ -965,6 +965,13 @@
     "loadFailedTitle": "Không tải được số liệu phân tích",
     "loadFailedDescription": "Máy chủ không phản hồi. Dữ liệu của bạn vẫn an toàn."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "Nhật ký",
     "description": "Nhật ký máy chủ trực tiếp. Mục mới sẽ hiện dần khi trang đang mở.",

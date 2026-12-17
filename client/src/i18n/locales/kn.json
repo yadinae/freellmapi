@@ -965,6 +965,13 @@
     "loadFailedTitle": "ವಿಶ್ಲೇಷಣೆ ಲೋಡ್ ಆಗಲಿಲ್ಲ",
     "loadFailedDescription": "ಸರ್ವರ್ ಉತ್ತರಿಸಲಿಲ್ಲ. ನಿಮ್ಮ ಡೇಟಾ ಸುರಕ್ಷಿತವಾಗಿದೆ."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "ಲಾಗ್‌ಗಳು",
     "description": "ಲೈವ್ ಸರ್ವರ್ ಲಾಗ್. ಪುಟ ತೆರೆದಿರುವಾಗ ಹೊಸ ನಮೂದುಗಳು ಬರುತ್ತಲೇ ಇರುತ್ತವೆ.",

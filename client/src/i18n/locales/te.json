@@ -965,6 +965,13 @@
     "loadFailedTitle": "విశ్లేషణలను లోడ్ చేయలేకపోయాం",
     "loadFailedDescription": "సర్వర్ స్పందించలేదు. మీ డేటా సురక్షితంగా ఉంది."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "లాగ్‌లు",
     "description": "ప్రత్యక్ష సర్వర్ లాగ్. పేజీ తెరిచి ఉన్నంత సేపు కొత్త ఎంట్రీలు వస్తూనే ఉంటాయి.",

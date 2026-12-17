@@ -965,6 +965,13 @@
     "loadFailedTitle": "بارگیری تحلیل‌ها ممکن نشد",
     "loadFailedDescription": "سرور پاسخ نداد. داده‌های شما امن است."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "لاگ‌ها",
     "description": "لاگ زندهٔ سرور. تا وقتی صفحه باز است، ورودی‌های تازه پیوسته اضافه می‌شوند.",

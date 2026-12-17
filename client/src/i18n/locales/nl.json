@@ -965,6 +965,13 @@
     "loadFailedTitle": "Analyses konden niet worden geladen",
     "loadFailedDescription": "De server gaf geen antwoord. Je gegevens zijn veilig."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "Logs",
     "description": "Live serverlog. Nieuwe regels komen binnen zolang de pagina open staat.",

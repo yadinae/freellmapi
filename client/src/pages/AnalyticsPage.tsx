@@ -16,6 +16,7 @@ import {
   CircleDollarSign,
   Clock,
   Coins,
+  FlaskConical,
   Gauge,
   GitBranch,
   Globe,
@@ -158,6 +159,29 @@ interface SummaryResponse {
   pinHonoredRequests: number
   firstRequestAt: string | null
   lifetimeTotalRequests: number
+}
+
+// Response shape mirrors the JSON emitted by
+// server/src/services/quality-bench.ts readQualityBench.
+interface QualityBenchResponse {
+  runs: Array<{
+    id: number
+    startedAt: string
+    finishedAt: string | null
+    modelCount: number
+    taskCount: number
+    passCount: number
+    status: string
+  }>
+  latest: Array<{
+    platform: string
+    modelId: string
+    requests: number
+    passed: number
+    total: number
+    results: Array<{ task: string; passed: boolean; latencyMs: number | null; error?: string }>
+  }> | null
+  allFailStreak: Array<{ platform: string; modelId: string; runs: number }>
 }
 
 interface CacheStatsResponse {
@@ -590,6 +614,14 @@ export default function AnalyticsPage() {
   const { data: cacheStats } = useQuery({
     queryKey: ['cache', 'stats'],
     queryFn: () => apiFetch<CacheStatsResponse>('/api/cache/stats'),
+  })
+
+  // Quality micro-benchmark (Phase 4): read-only. Results never change
+  // routing; this panel only reports the latest run and the 2-run
+  // all-fail flags for a human to review.
+  const { data: qualityBench } = useQuery({
+    queryKey: ['analytics', 'quality-bench'],
+    queryFn: () => apiFetch<QualityBenchResponse>('/api/quality-bench'),
   })
 
   const { data: byPlatform = [], isLoadingError: byPlatformFailed } = useQuery({
@@ -1291,6 +1323,74 @@ export default function AnalyticsPage() {
               </Panel>
             </div>
           )}
+          {/* Quality micro-benchmark (Phase 4): read-only report of the
+              latest weekly run. No actions here — a flagged model is for
+              a human to review, never auto-applied. */}
+          <div className="lg:col-span-2">
+            <Panel icon={FlaskConical} title={t('qualityBench.title')}>
+              {qualityBench == null || !Array.isArray(qualityBench.runs) || qualityBench.runs.length === 0 ? (
+                <p className="text-sm text-muted-foreground text-center py-8">{t('qualityBench.noRuns')}</p>
+              ) : (
+                <div className="space-y-4">
+                  {/* Header and table must agree: both read the latest
+                      DONE run. runs[0] can be a killed 'running' run
+                      (0/30 passed) while the table shows the previous done
+                      run — showing that number would be misleading. */}
+                  {(() => {
+                    const latestDone = qualityBench.runs.find((r) => r.status === 'done')
+                    const headerRun = latestDone ?? qualityBench.runs[0]
+                    return (
+                      <p className="text-sm text-muted-foreground">
+                        {t('qualityBench.latestRun')} #{headerRun.id} ·{' '}
+                        {formatSqliteUtcToLocalTime(headerRun.startedAt)} ·{' '}
+                        {latestDone != null
+                          ? `${headerRun.passCount}/${headerRun.modelCount * headerRun.taskCount} ${t('qualityBench.passed')}`
+                          : headerRun.status}
+                      </p>
+                    )
+                  })()}
+                  {Array.isArray(qualityBench.allFailStreak) && qualityBench.allFailStreak.length > 0 && (
+                    <p className="text-sm text-destructive">
+                      {t('qualityBench.allFailStreak')}:{' '}
+                      {qualityBench.allFailStreak.map((s) => `${s.platform}/${s.modelId}`).join(', ')}
+                    </p>
+                  )}
+                  {Array.isArray(qualityBench.latest) && qualityBench.latest.length > 0 && (
+                    <div className="max-h-[360px] overflow-y-auto -mx-4">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="pl-4">{t('common.model')}</TableHead>
+                            <TableHead>{t('common.provider')}</TableHead>
+                            <TableHead className="text-right">{t('qualityBench.passed')}</TableHead>
+                            <TableHead className="text-right pr-4">amount / arithmetic / json</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {qualityBench.latest.map((m) => (
+                            <TableRow key={`${m.platform}:${m.modelId}`}>
+                              <TableCell className="pl-4 text-sm font-medium">
+                                <span className="truncate block max-w-[320px]" title={m.modelId}>{m.modelId}</span>
+                              </TableCell>
+                              <TableCell className="text-xs text-muted-foreground">{m.platform}</TableCell>
+                              <TableCell className="text-right tabular-nums">{m.passed}/{m.total}</TableCell>
+                              <TableCell className="text-right tabular-nums pr-4">
+                                {Array.isArray(m.results) && m.results.map((r) => (
+                                  <span key={r.task} className={r.passed ? 'text-green-600 dark:text-green-400' : 'text-destructive'} title={r.error ?? r.task}>
+                                    {r.passed ? '✓' : '✗'}{' '}
+                                  </span>
+                                ))}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  )}
+                </div>
+              )}
+            </Panel>
+          </div>
         </div>
       </div>
       )}

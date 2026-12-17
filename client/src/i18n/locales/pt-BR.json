@@ -965,6 +965,13 @@
     "loadFailedTitle": "Não foi possível carregar as análises",
     "loadFailedDescription": "O servidor não respondeu. Seus dados estão seguros."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "Logs",
     "description": "Log do servidor ao vivo. Novas entradas chegam enquanto a página está aberta.",

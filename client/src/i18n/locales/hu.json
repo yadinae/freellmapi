@@ -965,6 +965,13 @@
     "loadFailedTitle": "Nem sikerült betölteni az elemzéseket",
     "loadFailedDescription": "A szerver nem válaszolt. Az adatai biztonságban vannak."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "Napló",
     "description": "A szerver élő naplója. Az új bejegyzések folyamatosan érkeznek, amíg az oldal nyitva van.",

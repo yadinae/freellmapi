@@ -965,6 +965,13 @@
     "loadFailedTitle": "تجزیات لوڈ نہیں ہو سکے",
     "loadFailedDescription": "سرور نے جواب نہیں دیا۔ آپ کا ڈیٹا محفوظ ہے۔"
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "لاگز",
     "description": "لائیو سرور لاگ۔ صفحہ کھلا رہنے تک نئے اندراجات آتے رہتے ہیں۔",

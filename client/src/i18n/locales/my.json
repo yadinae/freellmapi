@@ -965,6 +965,13 @@
     "loadFailedTitle": "ခွဲခြမ်းစိတ်ဖြာချက်များကို ဖွင့်၍ မရပါ",
     "loadFailedDescription": "ဆာဗာက တုံ့ပြန်ခြင်း မရှိပါ။ သင့်ဒေတာ လုံခြုံပါသည်။"
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "မှတ်တမ်းများ",
     "description": "တိုက်ရိုက် ဆာဗာမှတ်တမ်း။ ဤစာမျက်နှာ ဖွင့်ထားစဉ် အချက်အလက်အသစ်များ ဆက်တိုက် ဝင်လာပါမည်။",

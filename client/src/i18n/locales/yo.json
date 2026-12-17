@@ -965,6 +965,13 @@
     "loadFailedTitle": "Kò le gbé àtúpalẹ̀ wọlé",
     "loadFailedDescription": "Olupin kò dáhùn. Dátà rẹ wà ní àìléwu."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "Àkọọlẹ",
     "description": "Àkọọlẹ olupin laaye. Awọn akọsilẹ tuntun yoo maa wọle nigba ti oju-iwe naa ba ṣi silẹ.",

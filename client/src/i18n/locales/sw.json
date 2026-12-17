@@ -965,6 +965,13 @@
     "loadFailedTitle": "Imeshindwa kupakia takwimu",
     "loadFailedDescription": "Seva haikujibu. Data yako iko salama."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "Kumbukumbu",
     "description": "Kumbukumbu ya seva ya moja kwa moja. Maingizo mapya huingia wakati ukurasa umefunguliwa.",

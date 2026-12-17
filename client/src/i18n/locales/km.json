@@ -965,6 +965,13 @@
     "loadFailedTitle": "មិនអាចផ្ទុកការវិភាគបានទេ",
     "loadFailedDescription": "ម៉ាស៊ីនមេមិនបានឆ្លើយតបទេ។ ទិន្នន័យរបស់អ្នកមានសុវត្ថិភាព។"
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "កំណត់ហេតុ",
     "description": "កំណត់ហេតុម៉ាស៊ីនមេផ្ទាល់។ ធាតុថ្មីនឹងបង្ហាញបន្តបន្ទាប់ ខណៈទំព័រនេះនៅបើក។",

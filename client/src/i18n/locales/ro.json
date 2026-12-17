@@ -965,6 +965,13 @@
     "loadFailedTitle": "Analizele nu s-au putut încărca",
     "loadFailedDescription": "Serverul nu a răspuns. Datele tale sunt în siguranță."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "Jurnale",
     "description": "Jurnalul serverului în timp real. Intrările noi apar cât timp pagina este deschisă.",

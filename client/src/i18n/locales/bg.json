@@ -965,6 +965,13 @@
     "loadFailedTitle": "Анализите не можаха да се заредят",
     "loadFailedDescription": "Сървърът не отговори. Данните ви са в безопасност."
   },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
   "logs": {
     "title": "Логове",
     "description": "Лог на сървъра на живо. Новите записи пристигат, докато страницата е отворена.",
