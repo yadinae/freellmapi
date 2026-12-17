@@ -453,8 +453,12 @@ function buildCatalogEntries(filters: {
   const { models: allListed, autoContextWindow } = buildModelListing();
   // One number, four surfaces (Phase 5): the virtual entries report the
   // resolved auto window — never null — instead of the nullable median.
-  // The nullable median is kept only for availability gating below
-  // (fusion's `available` still reads it), so no gating semantics change.
+  // The nullable median is kept only as the resolver's input (and for the
+  // MCP `auto` entry, which still reports it raw by design); it gates
+  // nothing anymore — fusion's `available` matches auto's since the P2-1
+  // fix (2026-12-17): both route over the active chain, so a null median
+  // (no available model with a known window) must not make fusion look
+  // unavailable while it still advertises a window.
   const unifiedAutoWindow = resolveAutoContextWindow(autoContextWindow);
   const listed = filters.onlyAvailable ? allListed.filter(m => m.available === 1) : allListed;
   const readyNow = filters.readyOnly ? readyNowFilter() : null;
@@ -572,9 +576,13 @@ function buildCatalogEntries(filters: {
     context_window: unifiedAutoWindow,
     context_length: unifiedAutoWindow,
     context_window_source: null,
-    // Available whenever auto is — fusion needs at least one routable model.
-    available: autoContextWindow != null,
-    unavailable_reason: autoContextWindow != null ? null : 'no_models',
+    // Available whenever auto is — fusion routes over the same active
+    // chain, so its gate is auto's gate (P2-1 fix, 2026-12-17, user
+    // decision): previously this read the nullable median
+    // (`autoContextWindow != null`), so with no available model carrying
+    // a known window fusion reported a window yet `available: false`.
+    available: true,
+    unavailable_reason: null,
   };
 
   return [

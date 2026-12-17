@@ -215,6 +215,28 @@ describe('auto window: four surfaces agree', () => {
     expect(codexMystery.context_window).toBe(128_000);
   });
 
+  it('fusion is available whenever auto is, even when the median window is unknown (P2-1)', async () => {
+    // The pre-fix gate read the nullable median, so with no available
+    // model carrying a known window fusion advertised a window (128k)
+    // yet reported available: false. Option (a), user decision
+    // 2026-12-17: fusion's gate is auto's gate — both route over the
+    // active chain, so both are available here.
+    seedModel('mystery', null);
+    seedKey();
+    expect(buildModelListing().autoContextWindow).toBeNull();
+    const auth = { Authorization: `Bearer ${getUnifiedApiKey()}` };
+    const openai = await request(app, 'GET', '/v1/models', undefined, auth);
+    expect(openai.status).toBe(200);
+    const auto = openai.body.data.find((m: any) => m.id === 'auto');
+    const fusion = openai.body.data.find((m: any) => m.id === 'fusion');
+    expect(auto.context_window).toBe(128_000);
+    expect(auto.available).toBe(true);
+    expect(auto.unavailable_reason).toBeNull();
+    expect(fusion.context_window).toBe(128_000);
+    expect(fusion.available).toBe(true);
+    expect(fusion.unavailable_reason).toBeNull();
+  });
+
   it('lifts all four surfaces to the floor when the floor is higher than the median', async () => {
     seedModel('small', 131_072);
     seedModel('big', 262_144);

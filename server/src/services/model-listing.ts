@@ -215,9 +215,11 @@ export const AUTO_CONTEXT_WINDOW_FALLBACK = 128_000;
  * max(median, floor) and falls back to 128k when nothing is known, so
  * the published number is never null and never below the floor.
  * With the floor unset (the default) the two agree exactly. The
- * /v1/models `auto` entry keeps its nullable median for availability
- * gating (fusion's `available` still reads it) — only the reported
- * number is unified.
+ * nullable median is still returned by buildModelListing() as the
+ * resolver's input (and the MCP `auto` entry still reports it raw by
+ * design); it gates nothing anymore — since the P2-1 fix (2026-12-17)
+ * fusion's `available` matches auto's instead of reading the median.
+ * Only the reported number is unified.
  */
 export function resolveAutoContextWindow(median: number | null): number {
   const floor = minContextWindowFloor();
