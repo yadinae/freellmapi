@@ -39,7 +39,12 @@
 // open and this number, not a price column, is the cost control: read
 // it on the dry run before approving a real one. The route caps a call
 // at 10 models; the endpoint is a synchronous long task, so keep runs
-// small (a 10-model × 4-rung run is the practical ceiling).
+// small (a 10-model × 4-rung run is the practical ceiling; worst-case
+// wall time is ~40 minutes at the 60 s step timeout, and the caller
+// sees nothing until the response returns).
+// The probe measures CATALOG rows only (endpoint_scope = ''): a
+// relay-scoped custom-endpoint copy sharing (platform, model_id) is
+// reported not-in-catalog, not probed through the relay.
 
 import { getDb } from '../db/index.js';
 import { resolveProvider } from '../providers/index.js';
@@ -570,11 +575,6 @@ export async function runContextWindowProbe(opts: {
   const { dryRun } = opts;
   const maxTokens = opts.maxTokens ?? PROBE_CAP_TOKENS_DEFAULT;
   const force = opts.force ?? false;
-  if (opts.models.length > PROBE_MAX_MODELS_PER_RUN) {
-    throw new Error(
-      `at most ${PROBE_MAX_MODELS_PER_RUN} models per probe run, got ${opts.models.length}`,
-    );
-  }
   if (
     !PROBE_LADDER_TOKENS.some((t) => t <= maxTokens) ||
     !Number.isInteger(maxTokens) ||
@@ -599,6 +599,13 @@ export async function runContextWindowProbe(opts: {
     if (seen.has(key)) continue;
     seen.add(key);
     requested.push({ platform: m.platform.trim(), modelId: m.modelId.trim() });
+  }
+  // The cap counts distinct models, not raw request entries: 11
+  // entries that dedup to 10 unique models are a legal run.
+  if (requested.length > PROBE_MAX_MODELS_PER_RUN) {
+    throw new Error(
+      `at most ${PROBE_MAX_MODELS_PER_RUN} models per probe run, got ${requested.length}`,
+    );
   }
 
   const callModel =

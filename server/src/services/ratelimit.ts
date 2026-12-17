@@ -1844,7 +1844,7 @@ export function isThroughputRejection(message: string | undefined | null): boole
 
 export function windowFromRefusedSize(message: string | undefined | null, requestTokens: number | undefined): number | null {
   if (requestTokens == null || !Number.isFinite(requestTokens)) return null;
-  if (message && THROUGHPUT_REJECTION.test(message)) return null;
+  if (isThroughputRejection(message)) return null;
   const window = Math.floor(requestTokens * UNKNOWN_WINDOW_FRACTION);
   return window >= MIN_LEARNED_CONTEXT_WINDOW ? window : null;
 }

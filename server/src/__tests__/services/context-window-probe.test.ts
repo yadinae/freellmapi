@@ -314,9 +314,23 @@ describe('runContextWindowProbe', () => {
     );
   });
 
+  it('counts distinct models for the cap, not raw request entries (review R3 P2-7)', async () => {
+    const models = Array.from({ length: 10 }, (_, i) => ({ platform: 'nvidia', modelId: `probe-cap-${i}` }));
+    models.push({ platform: 'NVIDIA', modelId: 'PROBE-CAP-0' });
+    const result = await runContextWindowProbe({ dryRun: true, models, callModel: exactErrorChat });
+    expect(result.models).toHaveLength(10);
+    expect(result.skipped).toBe(10);
+  });
+
   it('a platform-rate-limited skip echoes the stored spelling (review R2 P2)', async () => {
+    // INSERT OR IGNORE: this test must not depend on the earlier
+    // case-insensitivity test having inserted probe-c (review R3 P2-3).
     getDb().prepare(
-      `INSERT INTO models (platform, model_id, display_name, intelligence_rank, speed_rank, context_window, paid_input_per_m, enabled)
+      `INSERT OR IGNORE INTO models (platform, model_id, display_name, intelligence_rank, speed_rank, context_window, paid_input_per_m, enabled)
+       VALUES ('nvidia', 'probe-c', 'M', 50, 50, NULL, NULL, 1)`,
+    ).run();
+    getDb().prepare(
+      `INSERT OR IGNORE INTO models (platform, model_id, display_name, intelligence_rank, speed_rank, context_window, paid_input_per_m, enabled)
        VALUES ('nvidia', 'probe-e', 'M', 50, 50, NULL, NULL, 1)`,
     ).run();
     const rateLimitChat = async (_platform: string, modelId: string, _id: number, prompt: string): Promise<ProbeStepCall> => {

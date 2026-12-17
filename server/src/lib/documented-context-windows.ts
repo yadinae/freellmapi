@@ -240,6 +240,16 @@ export function documentedContextWindowSource(platform: string, modelId: string)
  * default (see the header note). 1000000, 262144 and 32768 are likewise
  * NOT stamps: they are common real windows and rounded feed values,
  * so rows holding them are left alone even when the table disagrees.
+ *
+ * Staleness note (review R3 P2-10): these three values were verified
+ * against the live Altare DB and the OpenLLM #304/#329 notes on
+ * 2026-12-17. Drift fails in the unsafe direction for pre-provenance
+ * rows — a live measurement that happens to equal a stale stamp is
+ * treated as repairable and can be overwritten — so re-verify this
+ * map whenever the signed catalog feed changes a platform default
+ * (a new stamp value appearing on many rows of one platform in the
+ * live DB is the signal), and whenever a new platform joins the
+ * documented table.
  */
 export const PLATFORM_CONTEXT_WINDOW_STAMPS: Readonly<Record<string, ReadonlySet<number>>> = {
   nvidia: new Set([8192]),

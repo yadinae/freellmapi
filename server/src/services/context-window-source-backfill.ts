@@ -21,14 +21,18 @@
 //
 // Why not stamp everything (the OpenLLM shape): OpenLLM's sync only
 // fills a MISSING window, so a mislabelled row is harmless there. This
-// install's sync overwrites stored windows (feed value, or the
-// documented value when the feed carries a platform stamp), and both
-// the sync and the documented backfill key their protection on the
-// source column. Stamping an error-learned row 'documented' would
-// strip its protection: the next sync would overwrite its measured
-// window with the documented or feed value, and the documented
-// backfill would never repair it. So the honest scope is the narrow
-// one: stored == documented, or nothing.
+// install's sync overwrites stored windows, and protection now keys on
+// the STORED VALUE, not on the source column: the documented backfill
+// and the sync only ever repair a NULL window or a known platform
+// stamp, and preserve any other stored value whatever its source.
+// Stamping an error-learned row 'documented' would still be wrong —
+// it would lie about provenance — but the value itself is what the
+// sync and the documented backfill protect, so the stamp's job is
+// only to label rows whose value the vendor page already agrees
+// with. A NULL-source non-stamp row is therefore protected (its
+// value is preserved by the sync and the documented backfill) even
+// though it stays unlabelled: protection and labelling are separate
+// concerns, and this endpoint only does the labelling.
 //
 // Safety: manual trigger only, never a migration; {dryRun: true} (the
 // default) only counts and samples the in-scope rows; writes are

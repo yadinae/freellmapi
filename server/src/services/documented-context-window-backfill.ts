@@ -34,14 +34,32 @@
 // and needs an operator's hand. That is the price of never destroying
 // a measurement without an audit trail.
 //
+// Repairing a frozen row by hand (review R3 P2-9 — there is no
+// endpoint for it, by design: an override flag would re-open the
+// hole this rule closes): verify the served limit against the
+// vendor's own page first, then run, in one transaction,
+//   UPDATE models SET context_window = <verified>, context_window_source = 'documented'
+//    WHERE platform = '<platform>' AND model_id = '<id>'
+//      AND context_window = <currently stored>;
+// and confirm the row count is 1. The `context_window = <stored>`
+// predicate is the audit trail: if someone else changed the value
+// first, the statement writes 0 rows instead of clobbering it.
+// Never use this to raise a row whose source is 'error-exact' /
+// 'error-approx' — a live measurement outranks the document, and
+// raising it re-creates the oversized-request failures the learner
+// already fixed.
+//
 // Safety: manual trigger only, never a migration; {dryRun: true} (the
 // default) only counts and lists the before/after pairs; writes are
-// guarded by the same scope predicate (the UPDATE re-checks the exact
-// stored value the dry run saw, via `context_window IS ?`, so a row
-// that changed between dryRun and apply is not written), and a re-run
-// finds an empty scope and writes nothing. The catalog sync repairs
-// gaps and stamps from the same table and never overwrites a
-// non-stamp stored value, so a repair is not undone by the next sync.
+// guarded by the same scope predicate (the UPDATE re-checks the stored
+// value the apply's own scope pass saw, via `context_window IS ?`, so
+// a row that changed between that scope pass and the UPDATE is not
+// written — it does NOT re-check the value an earlier dryRun saw; a
+// separate apply call re-scopes from the current DB, so always re-run
+// dryRun immediately before apply), and a re-run finds an empty scope
+// and writes nothing. The catalog sync repairs gaps and stamps from
+// the same table and never overwrites a non-stamp stored value, so a
+// repair is not undone by the next sync.
 // Production runs need a separate operator go-ahead — this endpoint is
 // the mechanism, not the authorization.
 

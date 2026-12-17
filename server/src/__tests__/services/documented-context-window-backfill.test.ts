@@ -74,6 +74,9 @@ describe('runDocumentedContextWindowBackfill', () => {
     // (source NULL cannot tell it apart): never repaired, even though
     // the table disagrees (review R2 P0).
     const nonStampRow = insertModel('cloudflare', '@cf/google/gemma-4-26b-a4b-it', 262144);
+    // Google 32768 is NOT a platform stamp (review R2 P1): a google
+    // gemma row stored at 32768 is not a repair candidate either.
+    const googleRow = insertModel('google', 'gemma-4-26b-a4b-it', 32768);
 
     const result = runDocumentedContextWindowBackfill({ dryRun: true });
     expect(result.dryRun).toBe(true);
@@ -90,6 +93,7 @@ describe('runDocumentedContextWindowBackfill', () => {
     expect(rowOf(correctRow).context_window).toBe(131072);
     expect(rowOf(learnedRow)).toEqual({ context_window: 24000, context_window_source: 'error-exact' });
     expect(rowOf(nonStampRow)).toEqual({ context_window: 262144, context_window_source: null });
+    expect(rowOf(googleRow)).toEqual({ context_window: 32768, context_window_source: null });
   });
 
   it('apply writes window + documented source, and a re-run finds an empty scope', () => {
@@ -105,6 +109,14 @@ describe('runDocumentedContextWindowBackfill', () => {
       context_window_source: string | null;
     };
     expect(nonStamp).toEqual({ context_window: 262144, context_window_source: null });
+    // Same for the google gemma row at 32768 (not a stamp).
+    const google = getDb().prepare(
+      'SELECT context_window, context_window_source FROM models WHERE platform = ? AND model_id = ?',
+    ).get('google', 'gemma-4-26b-a4b-it') as {
+      context_window: number | null;
+      context_window_source: string | null;
+    };
+    expect(google).toEqual({ context_window: 32768, context_window_source: null });
     const again = runDocumentedContextWindowBackfill({ dryRun: true });
     expect(again.total).toBe(0);
     expect(again.updated).toBe(0);
@@ -253,6 +265,13 @@ describe('catalog sync keeps documented values (sync-fill)', () => {
     expect(row).toEqual({ context_window: 24000, context_window_source: 'error-exact' });
   });
 
+  it('keeps an error-learned NULL window NULL through the sync (review R3 P2-1)', () => {
+    // A NULL window with an error source must never be filled from the
+    // feed: the row would claim a measurement it does not hold.
+    const row = syncOne('cloudflare', '@cf/qwen/qwq-32b', 131072, null, 'error-exact');
+    expect(row).toEqual({ context_window: null, context_window_source: 'error-exact' });
+  });
+
   it('keeps an adapter-reported feed value over the documented table (review R1 P1-1)', () => {
     // Feed 100000 is neither NULL nor the cloudflare stamp (131072):
     // it is treated as adapter-reported and wins over documented 128000.
@@ -306,6 +325,10 @@ describe('backfill order + sync preserves pre-provenance measurements (review R2
     insert.run('cloudflare', '@cf/openai/gpt-oss-120b', 131072, null);
     // Gap.
     insert.run('nvidia', 'minimaxai/minimax-m3.1-flash', null, null);
+    // Already at its documented value with source NULL: the documented
+    // backfill skips it (from == to), and the source backfill's job is
+    // to stamp it 'documented' (review R3 P2-4).
+    insert.run('nvidia', 'z-ai/glm-5.3-flash', 1048576, null);
   });
 
   const rowOf = (platform: string, modelId: string) =>
@@ -321,9 +344,11 @@ describe('backfill order + sync preserves pre-provenance measurements (review R2
     expect(rowOf('cloudflare', '@cf/qwen/qwen3.8-27b')).toEqual({ context_window: 24000, context_window_source: null });
 
     const source = runContextWindowSourceBackfill({ dryRun: false });
-    // Nothing stored==documented with NULL source is left to stamp.
-    expect(source.total).toBe(0);
-    expect(source.updated).toBe(0);
+    // Exactly one row qualifies: the glm row already at its documented
+    // value with source NULL. The 24000 row does not (24000 != 262144).
+    expect(source.total).toBe(1);
+    expect(source.updated).toBe(1);
+    expect(rowOf('nvidia', 'z-ai/glm-5.3-flash')).toEqual({ context_window: 1048576, context_window_source: 'documented' });
     expect(rowOf('cloudflare', '@cf/qwen/qwen3.8-27b')).toEqual({ context_window: 24000, context_window_source: null });
 
     type AnyCatalog = Parameters<typeof applyCatalog>[1];
@@ -335,6 +360,7 @@ describe('backfill order + sync preserves pre-provenance measurements (review R2
         { platform: 'cloudflare', modelId: '@cf/qwen/qwen3.8-27b', displayName: 'M', intelligenceRank: 50, speedRank: 50, sizeLabel: 'Large', limits: { rpm: null, rpd: null, tpm: null, tpd: null }, monthlyTokenBudget: '~1M', contextWindow: 131072, enabled: true, supportsVision: false, supportsTools: false },
         { platform: 'cloudflare', modelId: '@cf/openai/gpt-oss-120b', displayName: 'M', intelligenceRank: 50, speedRank: 50, sizeLabel: 'Large', limits: { rpm: null, rpd: null, tpm: null, tpd: null }, monthlyTokenBudget: '~1M', contextWindow: 131072, enabled: true, supportsVision: false, supportsTools: false },
         { platform: 'nvidia', modelId: 'minimaxai/minimax-m3.1-flash', displayName: 'M', intelligenceRank: 50, speedRank: 50, sizeLabel: 'Large', limits: { rpm: null, rpd: null, tpm: null, tpd: null }, monthlyTokenBudget: '~1M', contextWindow: 8192, enabled: true, supportsVision: false, supportsTools: false },
+        { platform: 'nvidia', modelId: 'z-ai/glm-5.3-flash', displayName: 'M', intelligenceRank: 50, speedRank: 50, sizeLabel: 'Large', limits: { rpm: null, rpd: null, tpm: null, tpd: null }, monthlyTokenBudget: '~1M', contextWindow: 1000000, enabled: true, supportsVision: false, supportsTools: false },
       ],
       quirks: [],
     };
@@ -342,5 +368,6 @@ describe('backfill order + sync preserves pre-provenance measurements (review R2
     expect(rowOf('cloudflare', '@cf/qwen/qwen3.8-27b')).toEqual({ context_window: 24000, context_window_source: null });
     expect(rowOf('cloudflare', '@cf/openai/gpt-oss-120b')).toEqual({ context_window: 128000, context_window_source: 'documented' });
     expect(rowOf('nvidia', 'minimaxai/minimax-m3.1-flash')).toEqual({ context_window: 1048576, context_window_source: 'documented' });
+    expect(rowOf('nvidia', 'z-ai/glm-5.3-flash')).toEqual({ context_window: 1048576, context_window_source: 'documented' });
   });
 });
