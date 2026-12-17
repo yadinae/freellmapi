@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { buildModelListing, type NormalizedModel } from '../services/model-listing.js';
+import { buildModelListing, resolveAutoContextWindow, type NormalizedModel } from '../services/model-listing.js';
 import { extractApiToken } from './proxy.js';
 import { resolveAuth, prependSystemPrompt, type ResolvedAuth } from '../lib/system-prompt.js';
 import { maybeInjectSystemDate } from '../lib/system-date.js';
@@ -64,8 +64,14 @@ function authenticate(req: Request, res: Response): ResolvedAuth | null {
   return auth;
 }
 
-function modelShape(model: NormalizedModel | null, autoContextWindow: number | null, id = 'auto') {
-  const context = model?.contextWindow ?? autoContextWindow ?? 128_000;
+// The `auto` window is the resolved unified number (never null): the same
+// resolveAutoContextWindow() GET /v1/models publishes for `auto` — one
+// number, four surfaces (Phase 5). A named model keeps its own catalog
+// window and falls back to the auto number when unknown, as before; the
+// old terminal `?? 128_000` literal is now the shared fallback inside
+// resolveAutoContextWindow().
+function modelShape(model: NormalizedModel | null, autoContextWindow: number, id = 'auto') {
+  const context = model?.contextWindow ?? autoContextWindow;
   return {
     name: `models/${model?.id ?? id}`,
     displayName: model?.name ?? 'Auto (router picks the best available model)',
@@ -84,14 +90,15 @@ function modelShape(model: NormalizedModel | null, autoContextWindow: number | n
 geminiRouter.get('/models', (req, res) => {
   if (!authenticate(req, res)) return;
   const { models, autoContextWindow } = buildModelListing();
+  const unifiedAutoWindow = resolveAutoContextWindow(autoContextWindow);
   const availableOnly = String(req.query.available ?? '').toLowerCase();
   const listed = ['1', 'true', 'yes'].includes(availableOnly)
     ? models.filter(model => model.available === 1)
     : models;
   res.json({
     models: [
-      modelShape(null, autoContextWindow),
-      ...listed.map(model => modelShape(model, autoContextWindow)),
+      modelShape(null, unifiedAutoWindow),
+      ...listed.map(model => modelShape(model, unifiedAutoWindow)),
     ],
   });
 });
@@ -100,8 +107,9 @@ geminiRouter.get(/^\/models\/(.+)$/, (req, res) => {
   if (!authenticate(req, res)) return;
   const requested = decodeURIComponent(req.params[0]).replace(/^models\//, '');
   const { models, autoContextWindow } = buildModelListing();
+  const unifiedAutoWindow = resolveAutoContextWindow(autoContextWindow);
   if (requested === 'auto') {
-    res.json(modelShape(null, autoContextWindow));
+    res.json(modelShape(null, unifiedAutoWindow));
     return;
   }
   const model = models.find(entry => entry.id === requested);
@@ -109,7 +117,7 @@ geminiRouter.get(/^\/models\/(.+)$/, (req, res) => {
     sendError(res, 404, `Model '${requested}' was not found`, 'NOT_FOUND');
     return;
   }
-  res.json(modelShape(model, autoContextWindow));
+  res.json(modelShape(model, unifiedAutoWindow));
 });
 
 function parseGenerateBody(req: Request, res: Response): GeminiInboundRequest | null {

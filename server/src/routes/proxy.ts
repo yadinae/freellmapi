@@ -45,7 +45,7 @@ import { enforceJsonContent } from '../lib/structured-output.js';
 import type { Platform } from '@freellmapi/shared/types.js';
 import { inferQuotaPoolKey, type QuotaObservationContext } from '../services/provider-quota.js';
 import { isUnifyEnabled, getModelGroups, resolveRequestedIdForDispatch } from '../services/model-groups.js';
-import { advertisedContextWindow, autoMaxContextWindow, buildModelListing, readyNowFilter, servableContextWindow, wantsReadyOnlyListing, type NormalizedModel } from '../services/model-listing.js';
+import { advertisedContextWindow, autoMaxContextWindow, buildModelListing, readyNowFilter, resolveAutoContextWindow, servableContextWindow, wantsReadyOnlyListing, type NormalizedModel } from '../services/model-listing.js';
 import { buildCodexCatalog } from '../services/codex-catalog.js';
 import { claudeFamilyDiscoveryEntries, resolveListedClaudeAlias } from '../services/anthropic-map.js';
 import { compressRequest, formatCompressionHeader } from '../services/compression/pipeline.js';
@@ -386,8 +386,12 @@ proxyRouter.get('/models', (req: Request, res: Response) => {
 // a request right now, same as `?available=true` on /v1/models.
 proxyRouter.get('/codex/models', (req, res) => {
   if (!requireInferenceAuth(req, res)) return;
-  const visionById = new Map(buildModelListing().models.map(m => [m.id, m.supportsVision]));
-  res.json(buildCodexCatalog(buildCatalogEntries({ onlyAvailable: true }), visionById));
+  const { models, autoContextWindow } = buildModelListing();
+  const visionById = new Map(models.map(m => [m.id, m.supportsVision]));
+  // Unknown-window entries report the unified auto window instead of being
+  // skipped (user decision 2026-12-17, Phase 5): Codex no longer drops
+  // them as "don't fabricate", it lists them at the auto number.
+  res.json(buildCodexCatalog(buildCatalogEntries({ onlyAvailable: true }), visionById, resolveAutoContextWindow(autoContextWindow)));
 });
 
 // GET /v1/models/:id — OpenAI's `models.retrieve` (single-model lookup).
@@ -447,6 +451,11 @@ function buildCatalogEntries(filters: {
   readyOnly?: boolean;
 } = {}): Array<Record<string, unknown>> {
   const { models: allListed, autoContextWindow } = buildModelListing();
+  // One number, four surfaces (Phase 5): the virtual entries report the
+  // resolved auto window — never null — instead of the nullable median.
+  // The nullable median is kept only for availability gating below
+  // (fusion's `available` still reads it), so no gating semantics change.
+  const unifiedAutoWindow = resolveAutoContextWindow(autoContextWindow);
   const listed = filters.onlyAvailable ? allListed.filter(m => m.available === 1) : allListed;
   const readyNow = filters.readyOnly ? readyNowFilter() : null;
 
@@ -496,8 +505,8 @@ function buildCatalogEntries(filters: {
         created: 0,
         owned_by: 'freellmapi',
         name: a.displayName,
-        context_window: autoContextWindow,
-        context_length: autoContextWindow,
+        context_window: unifiedAutoWindow,
+        context_length: unifiedAutoWindow,
         context_window_source: null,
         available: true,
         unavailable_reason: null,
@@ -538,11 +547,11 @@ function buildCatalogEntries(filters: {
     created: 0,
     owned_by: 'freellmapi',
     name: 'Auto (router picks the best available model)',
-    context_window: autoContextWindow,
+    context_window: unifiedAutoWindow,
     // `context_length` is OpenRouter's field name and the one most
     // OpenAI-compatible clients read; emit both so whichever a client
     // looks for is populated. Additive — clients ignore unknown fields.
-    context_length: autoContextWindow,
+    context_length: unifiedAutoWindow,
     // The largest prompt auto can still serve for a tool-calling request
     // (#2122, #2087). Additive and opt-in: clients size to context_window by
     // default; `freellmapi setup-claude --context-window max` sizes to this.
@@ -560,8 +569,8 @@ function buildCatalogEntries(filters: {
     created: 0,
     owned_by: 'freellmapi',
     name: 'Fusion (panel of models answer in parallel, a judge synthesizes one answer)',
-    context_window: autoContextWindow,
-    context_length: autoContextWindow,
+    context_window: unifiedAutoWindow,
+    context_length: unifiedAutoWindow,
     context_window_source: null,
     // Available whenever auto is — fusion needs at least one routable model.
     available: autoContextWindow != null,

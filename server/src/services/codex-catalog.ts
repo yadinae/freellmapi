@@ -52,21 +52,31 @@ const CODEX_FALLBACK_DEFAULTS = {
 
 /**
  * Convert OpenAI-shaped catalog entries (the rows behind GET /v1/models) into a
- * Codex catalog. Entries without a known context window are skipped rather than
- * given an invented one. `visionById` says which catalog ids accept images;
+ * Codex catalog. `visionById` says which catalog ids accept images;
  * ids it does not know (auto, fusion, named chains) keep Codex's default of
  * text + image, since the router steers image requests to vision models.
+ *
+ * Entries without a known context window report `fallbackWindow` when the
+ * caller passes one — the gateway's Codex route passes the unified auto
+ * window (user decision 2026-12-17, Phase 5: Codex no longer skips
+ * unknown-window models as "don't fabricate", it lists them at the auto
+ * number). Without a fallback (the pure-function default, kept for the
+ * unit tests) the old behaviour stands: unknown-window entries are skipped
+ * rather than given an invented one.
  */
 export function buildCodexCatalog(
   entries: Array<Record<string, unknown>>,
   visionById: ReadonlyMap<string, boolean> = new Map(),
+  fallbackWindow?: number | null,
 ): { models: Array<Record<string, unknown>> } {
   const models: Array<Record<string, unknown>> = [];
   for (const entry of entries) {
     const id = typeof entry.id === 'string' ? entry.id : '';
     const window = typeof entry.context_window === 'number' && entry.context_window > 0
       ? entry.context_window
-      : null;
+      : typeof fallbackWindow === 'number' && fallbackWindow > 0
+        ? fallbackWindow
+        : null;
     if (!id || window === null) continue;
     const name = typeof entry.name === 'string' && entry.name ? entry.name : id;
     models.push({

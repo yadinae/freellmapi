@@ -7,7 +7,7 @@ import type {
 } from '@freellmapi/shared/types.js';
 import { isLoopbackRequest } from '../lib/loopback.js';
 import { getSetting, getUnifiedApiKey } from '../db/index.js';
-import { buildModelListing } from '../services/model-listing.js';
+import { buildModelListing, resolveAutoContextWindow } from '../services/model-listing.js';
 import { extractApiToken, timingSafeStringEqual } from './proxy.js';
 import { maybeInjectSystemDate } from '../lib/system-date.js';
 import { runInboundChat, type InboundChatResult, type InboundChatWire } from '../lib/inbound-chat.js';
@@ -135,12 +135,16 @@ ollamaRouter.post('/api/show', (req, res) => {
   const { models, autoContextWindow } = buildModelListing();
   if (id === 'auto') {
     // /api/tags advertises `auto`, and clients probe /api/show for
-    // capabilities before using a model.
+    // capabilities before using a model. Unified 2026-12-17 (Phase 5):
+    // `auto` reports the same resolveAutoContextWindow() GET /v1/models
+    // publishes — one number, four surfaces. The old `?? 128000` terminal
+    // literal is now the shared fallback inside resolveAutoContextWindow().
+    const unifiedAutoWindow = resolveAutoContextWindow(autoContextWindow);
     res.json({
       license: '',
       modified_at: CATALOG_MODIFIED_AT,
       modelfile: 'FROM auto',
-      parameters: `num_ctx ${autoContextWindow ?? 128000}`,
+      parameters: `num_ctx ${unifiedAutoWindow}`,
       template: '{{ .Prompt }}',
       details: {
         parent_model: '',
@@ -152,7 +156,7 @@ ollamaRouter.post('/api/show', (req, res) => {
       },
       model_info: {
         'general.architecture': 'freellmapi',
-        'general.context_length': autoContextWindow ?? 128000,
+        'general.context_length': unifiedAutoWindow,
       },
       capabilities: ['completion', 'tools'],
     });

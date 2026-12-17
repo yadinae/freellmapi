@@ -4,7 +4,7 @@ import { isUnifyEnabled, getModelGroups } from './model-groups.js';
 import { CONTEXT_WINDOW_SAFETY_FACTOR, hasUsableKeyForModel, resolveRoutingChain, routableKeyIdsForModel } from './router.js';
 import { retiredUpstreamSwitchedOffSql } from './model-state.js';
 import { getActiveProfileId } from './profile-models.js';
-import { passesContextWindowFloor } from '../lib/min-context-window.js';
+import { passesContextWindowFloor, minContextWindowFloor } from '../lib/min-context-window.js';
 import type { ContextWindowSource } from './ratelimit.js';
 
 /**
@@ -186,6 +186,45 @@ export function servableContextWindow(windows: readonly (number | null | undefin
   const known = windows.filter((w): w is number => typeof w === 'number' && w > 0).sort((a, b) => b - a);
   if (known.length === 0) return null;
   return known[Math.floor(known.length / 2)]!;
+}
+
+/**
+ * Fallback when no window is known anywhere (OpenLLM's
+ * AUTO_CONTEXT_WINDOW_FALLBACK, same 128_000 the Gemini and Ollama faces
+ * used to hard-code as their terminal default).
+ */
+export const AUTO_CONTEXT_WINDOW_FALLBACK = 128_000;
+
+/**
+ * The single advertised `auto` window — one number, four surfaces
+ * (unified 2026-12-17, Phase 5, port of OpenLLM's autoContextWindow()):
+ * GET /v1/models, the Gemini listing (GET /v1beta/models), the Ollama
+ * show handler (POST /api/show) and the Codex catalog (GET
+ * /v1/codex/models) all report this same value for `auto`.
+ *
+ * `median` is the nullable median buildModelListing() computed over the
+ * available models' advertised windows. The resolution mirrors OpenLLM:
+ * lift to the operator's context floor when one is set (the published
+ * number is never below the floor the pool is gated on), otherwise the
+ * median, otherwise the floor, otherwise the 128k fallback — never null,
+ * never 0, so agents stop falling back to a ~16k default.
+ *
+ * Deliberate deviation from OpenLLM: OpenLLM takes its median over the
+ * floor-passing routable pool, while this median is over available models
+ * regardless of the floor (buildModelListing() does not filter by it).
+ * With the floor unset (the default) the two agree exactly; with a floor
+ * set the max(median, floor) lift still guarantees the published number
+ * is never below the floor, it just may sit at the floor rather than
+ * above the median of the passing pool. The /v1/models `auto` entry keeps
+ * its nullable median for availability gating (fusion's `available` still
+ * reads it) — only the reported number is unified.
+ */
+export function resolveAutoContextWindow(median: number | null): number {
+  const floor = minContextWindowFloor();
+  if (median != null && floor != null) return Math.max(median, floor);
+  if (median != null) return median;
+  if (floor != null) return floor;
+  return AUTO_CONTEXT_WINDOW_FALLBACK;
 }
 
 /**
