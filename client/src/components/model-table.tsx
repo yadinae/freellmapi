@@ -292,9 +292,13 @@ export function RowContent({
       {/* Reliability/speed are measured axes: with zero recorded requests the
           scorer only has its exploration priors, so show an explicit "no data"
           state instead of prior-valued bars (#580). Intelligence is catalog
-          metadata and stays. */}
+          metadata and stays. The two axes no longer share one gate (Phase 1):
+          reliability is platform-pooled, so its gate reads the platform
+          totalRequests; speed is per-model, so its gate reads the model's own
+          modelRequests — a model with no samples of its own must show "no
+          data" for speed even when its platform has history. */}
       <td className="py-2 pr-3 align-middle">{row.totalRequests === 0 ? <AxisNoData /> : <AxisBar value={row.reliability} color="#22c55e" />}</td>
-      <td className="py-2 pr-3 align-middle">{row.totalRequests === 0 ? <AxisNoData /> : <AxisBar value={row.speed} color="#3b82f6" />}</td>
+      <td className="py-2 pr-3 align-middle">{(row.modelRequests ?? row.totalRequests) === 0 ? <AxisNoData /> : <AxisBar value={row.speed} color="#3b82f6" />}</td>
       <td className="py-2 pr-3 align-middle"><AxisBar value={row.intelligence} color="#a855f7" /></td>
       <td className="py-2 pr-3 align-middle font-mono text-[11px] text-muted-foreground tabular-nums">
         {guard < 0.999 ? `×${guard.toFixed(2)}` : '—'}
@@ -417,9 +421,12 @@ export function GroupHeaderCells({ group, rank, dragHandle, editableRank, onMove
   // than the shared exploration priors. Intelligence is catalog metadata, so
   // its range spans every member. The score cell keeps the best member's score
   // (that is what routing would pick) but labels it "best of N" with the
-  // per-provider breakdown in a tooltip.
+  // per-provider breakdown in a tooltip. The two axes have different
+  // "measured" sets since Phase 1: reliability is platform-pooled
+  // (totalRequests), speed is per-model (modelRequests).
   const siblings = allRows ?? group.members
-  const measured = group.members.filter(m => (m.totalRequests ?? 0) > 0)
+  const measuredReliability = group.members.filter(m => (m.totalRequests ?? 0) > 0)
+  const measuredSpeed = group.members.filter(m => (m.modelRequests ?? m.totalRequests ?? 0) > 0)
   const scoreBreakdown = group.members
     .map(m => `${memberProviderLabel(m, siblings)} ${m.score !== undefined ? m.score.toFixed(3) : '–'}`)
     .join('\n')
@@ -479,8 +486,8 @@ export function GroupHeaderCells({ group, rank, dragHandle, editableRank, onMove
           </span>
         </div>
       </td>
-      <td className="py-2 pr-3 align-middle">{measured.length === 0 ? <AxisNoData /> : <AxisRangeBar values={measured.map(m => m.reliability)} color="#22c55e" />}</td>
-      <td className="py-2 pr-3 align-middle">{measured.length === 0 ? <AxisNoData /> : <AxisRangeBar values={measured.map(m => m.speed)} color="#3b82f6" />}</td>
+      <td className="py-2 pr-3 align-middle">{measuredReliability.length === 0 ? <AxisNoData /> : <AxisRangeBar values={measuredReliability.map(m => m.reliability)} color="#22c55e" />}</td>
+      <td className="py-2 pr-3 align-middle">{measuredSpeed.length === 0 ? <AxisNoData /> : <AxisRangeBar values={measuredSpeed.map(m => m.speed)} color="#3b82f6" />}</td>
       <td className="py-2 pr-3 align-middle"><AxisRangeBar values={group.members.map(m => m.intelligence)} color="#a855f7" /></td>
       <td className="py-2 pr-3 align-middle font-mono text-[11px] text-muted-foreground tabular-nums">{guard < 0.999 ? `×${guard.toFixed(2)}` : '—'}</td>
       <td className="py-2 pr-3 align-middle text-right font-mono text-xs font-medium tabular-nums">

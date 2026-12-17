@@ -101,6 +101,11 @@ export interface RoutingScore {
   rateLimit: number
   score: number
   totalRequests: number
+  /** Decay-weighted observations of THIS model only. The speed axis is
+   *  per-model, so its "no data" gate reads this, not totalRequests (which
+   *  is platform-pooled since Phase 1). Optional so an older server that
+   *  does not send it yet falls back to totalRequests. */
+  modelRequests?: number
 }
 
 export interface RoutingData {

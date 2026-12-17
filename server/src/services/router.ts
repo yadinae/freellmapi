@@ -949,6 +949,41 @@ interface KeyStats {
 // (#651). A single-endpoint install produces the same keys it always did.
 let statsCache: Map<string, ModelStats> | null = null;
 let keyStatsCache: Map<string, KeyStats> | null = null; // "platform:model_id:key_id"
+
+// ── Platform-level reliability (Phase 1: provider-level scoring, OpenLLM #307)
+// Same 7-day window / 2-day half-life as the model aggregate, but pooled
+// across every model of one platform: a 429/5xx/timeout is usually about the
+// provider (or its key), not the one model id that happened to be tried
+// first, so the sibling models on the same platform inherit the signal
+// instead of each re-learning it from a fresh Beta(1,1) prior.
+//
+// RELIABILITY ONLY — speed stays per-model, deliberately. Speed (throughput
+// / TTFB) is genuinely a property of the model: two models on one provider
+// can run at 15s vs 0.4s latency, and pooling it would erase that real
+// signal (the fusion panel's 'fastest' preset could no longer pick the fast
+// sibling — see fusion-chain-decision.test.ts). OpenLLM pools both only
+// because its routing unit IS the provider; upstream routes models, so the
+// faithful port pools the axis that is provider-shaped (reliability) and
+// keeps the axis that is model-shaped (speed).
+//
+// Keyed by platform, except `custom` relays, which pool per endpoint scope
+// (#651) — two different relays must never share a bucket.
+interface PlatformStats {
+  successes: number;   // decay-weighted pseudo-count
+  failures: number;    // decay-weighted pseudo-count
+}
+
+let platformStatsCache: Map<string, PlatformStats> | null = null;
+
+/** Cache key for one platform's pooled stats. `endpointScope` only matters for `custom`. */
+export function platformStatsKey(platform: string, endpointScope: string | null | undefined): string {
+  return platform === 'custom' && endpointScope ? `custom@${endpointScope}` : platform;
+}
+
+/** Pooled stats for one platform (or one custom relay), or undefined when the window holds no effective rows for it (no rows at all, or only key_scoped rows — those never enter any aggregate). */
+export function getPlatformStats(platform: string, endpointScope?: string | null): PlatformStats | undefined {
+  return platformStatsCache?.get(platformStatsKey(platform, endpointScope));
+}
 let statsCacheTime = 0;
 
 function decayWeight(ageDays: number): number {
@@ -976,6 +1011,11 @@ function customEndpointScopes(db: Db): Map<number, string> {
 
 export function refreshStatsCache(db: Db, force = false): void {
   if (!force && statsCache && Date.now() - statsCacheTime < CACHE_TTL_MS) return;
+  // The three caches (per-model, per-key, per-platform) share this one TTL
+  // gate and are published together at the tail of this function, so they can
+  // never disagree about which window they describe. Switching databases
+  // (initDb in tests) does NOT reset them — a caller on a new db must pass
+  // force=true, or it reads the previous db's numbers until the TTL lapses.
 
   // Re-read the community priors alongside the stats they season, so a forced
   // refresh (tests, admin actions) never routes on a stale prior snapshot.
@@ -984,8 +1024,9 @@ export function refreshStatsCache(db: Db, force = false): void {
   const since = new Date(Date.now() - WINDOW_MS).toISOString();
   // Grouped by (model, key, day age): still a handful of rows per model — key
   // count × ≤7 day buckets — so the finer grain keeps the same one-query,
-  // 60s-cached shape. Aggregated two ways below: rolled up per model (ordering)
-  // and per key (in-model key selection, #580).
+  // 60s-cached shape. Aggregated three ways below: rolled up per model
+  // (ordering + speed_rank writeback), per key (in-model key selection,
+  // #580), and per platform (routing reliability, Phase 1).
   // #1347 (PR 1): with provider-moment attribution on, tagged rows are the
   // provider's bad minute, not the model — keep them out of every aggregate
   // here (reliability denominator, timeouts, speed) exactly like 'canceled'
@@ -1054,6 +1095,7 @@ export function refreshStatsCache(db: Db, force = false): void {
 
   const acc = new Map<string, Acc>();
   const keyAcc = new Map<string, Acc>();
+  const platAcc = new Map<string, { succ: number; fail: number }>();
   for (const b of buckets) {
     const key = modelStatsKey(b.platform, b.model_id, scopeOf(b.platform, b.key_id));
     const w = decayWeight(b.age_days);
@@ -1066,6 +1108,17 @@ export function refreshStatsCache(db: Db, force = false): void {
       if (!ka) keyAcc.set(kk, ka = emptyAcc());
       addBucket(ka, w, b, true);
     }
+    // Platform reliability pool: same buckets, keyed by platform only, and
+    // the SAME failure definition as the per-model aggregate — key_scoped
+    // rows stay out (#2271). A dead wallet says nothing about the model OR
+    // about the platform's other keys; that evidence lives in the per-key
+    // aggregate, where it belongs. Timeouts count as failures here (they sit
+    // in total - successes), exactly as in the model books.
+    const pk = platformStatsKey(b.platform, scopeOf(b.platform, b.key_id));
+    let pa = platAcc.get(pk);
+    if (!pa) platAcc.set(pk, pa = { succ: 0, fail: 0 });
+    pa.succ += w * b.successes;
+    pa.fail += w * (b.total - b.successes - b.key_scoped);
   }
 
   // Calendar-month token usage per model, for the headroom guardrail.
@@ -1110,8 +1163,18 @@ export function refreshStatsCache(db: Db, force = false): void {
     });
   }
 
+  const nextPlatform = new Map<string, PlatformStats>();
+  for (const [pk, a] of platAcc) {
+    // A platform with only key_scoped rows has no effective observations —
+    // keep it out of the map so getPlatformStats() returns undefined, exactly
+    // like a platform with no rows at all (P2-1).
+    if (a.succ + a.fail <= 0) continue;
+    nextPlatform.set(pk, { successes: a.succ, failures: a.fail });
+  }
+
   statsCache = next;
   keyStatsCache = nextKeys;
+  platformStatsCache = nextPlatform;
   statsCacheTime = Date.now();
 
   // Natural tail of a recompute: fold what we just measured back into
@@ -1194,8 +1257,10 @@ export function writeObservedSpeedRanks(db: Db): number {
 // so the seeding path can reason about the same tier ladder the router scores
 // on — see intelligenceComposite there.
 
-// Per-model axis values + the final score. `sampled` chooses Thompson sampling
-// (for routing) vs. the expected value (for a stable dashboard display).
+// Axis values + the final score. Reliability is platform-pooled (Phase 1,
+// OpenLLM #307); speed and intelligence are per-model. `sampled` chooses
+// Thompson sampling (for routing) vs. the expected value (for a stable
+// dashboard display).
 interface ScoredEntry {
   axes: { reliability: number; speed: number; intelligence: number };
   headroom: number;
@@ -1237,8 +1302,17 @@ function scoreChainEntry(
   headroomCfg: HeadroomThresholds,
 ): ScoredEntry {
   const stats = statsCache?.get(modelStatsKey(entry.platform, entry.model_id, entry.endpoint_scope));
-  const successes = stats?.successes ?? 0;
-  const failures = stats?.failures ?? 0;
+  // Reliability is PLATFORM-level (Phase 1, OpenLLM #307): pooled across
+  // every model of the platform, so one model's 429/5xx demotes its siblings
+  // instead of each re-learning it from a fresh prior. Speed stays per-model
+  // (throughput/TTFB are properties of the model, not the provider — see the
+  // PlatformStats comment). Headroom stays per-model (monthly usage is
+  // tracked per model). The community prior stays per-model too: it is a
+  // SEED, not an observation — a configured prior seasons only its own
+  // model's posterior (#685), it never leaks across siblings.
+  const pstats = platformStatsCache?.get(platformStatsKey(entry.platform, entry.endpoint_scope));
+  const successes = pstats?.successes ?? 0;
+  const failures = pstats?.failures ?? 0;
 
   const community = activeCommunityPrior(entry.platform, entry.model_id, entry.endpoint_scope);
   let reliability: number;
@@ -1297,10 +1371,15 @@ function scoreChainEntry(
 }
 
 /**
- * Drop models whose observed success rate sits below the operator's reliability
- * floor. Under-observed models (fewer than EXPLORE_MIN_SAMPLES live samples)
- * are kept so cold-start models stay in the exploration pool. If the floor would
- * empty the whole chain, the filter is skipped entirely — better a possibly-flaky
+ * Drop models whose PLATFORM's observed success rate sits below the operator's
+ * reliability floor — the floor judges the same platform-pooled reliability
+ * the score uses (Phase 1), or the two would disagree about which models are
+ * viable. A model with too little history OF ITS OWN is always kept, even on
+ * a failing platform: the floor judges platforms, but a never-tried model must
+ * still get its first try, or a bad platform could never rehabilitate through
+ * a new model — and the exploration pool (which filters per-model, downstream
+ * of this floor in orderChain) would never see it. If the floor would empty
+ * the whole chain, the filter is skipped entirely — better a possibly-flaky
  * model than no model at all. #filter.
  */
 export function applyReliabilityFloor(chain: ChainRow[]): ChainRow[] {
@@ -1310,14 +1389,19 @@ export function applyReliabilityFloor(chain: ChainRow[]): ChainRow[] {
   const kept: ChainRow[] = [];
   const dropped: ChainRow[] = [];
   for (const e of chain) {
-    const stats = statsCache?.get(modelStatsKey(e.platform, e.model_id, e.endpoint_scope));
-    const total = (stats?.successes ?? 0) + (stats?.failures ?? 0);
-    if (total < EXPLORE_MIN_SAMPLES) {
-      kept.push(e); // not enough signal yet — keep exploring
+    // Model-level exemption: only models with enough observations of their own
+    // are judged at all. (A model with >= EXPLORE_MIN_SAMPLES of its own
+    // always implies the same for its platform — the platform pool contains
+    // the model's rows under the same failure definition — so no separate
+    // platform-total check is needed below.)
+    const mstats = statsCache?.get(modelStatsKey(e.platform, e.model_id, e.endpoint_scope));
+    if ((mstats?.successes ?? 0) + (mstats?.failures ?? 0) < EXPLORE_MIN_SAMPLES) {
+      kept.push(e); // not enough signal on THIS model yet — keep exploring
       continue;
     }
+    const pstats = platformStatsCache?.get(platformStatsKey(e.platform, e.endpoint_scope));
     const rel = expectedReliability(
-      stats!.successes, stats!.failures,
+      pstats!.successes, pstats!.failures,
       activeCommunityPrior(e.platform, e.model_id, e.endpoint_scope),
     );
     if (rel < floor) dropped.push(e);
@@ -2491,6 +2575,11 @@ export function routeRequest(estimatedTokens = 1000, skipKeys?: Set<string>, pre
     const overrides = getModelWeightOverrides();
     const unmeasured = sortedChain.filter(e => {
       if (overrides.get(e.model_id) === 0) return false;
+      // Unmeasured means the MODEL has no signal yet: exploration probes
+      // models, not platforms — a new model on a well-measured platform is
+      // still a probe candidate (its siblings' history says the platform
+      // works, not that this model does). Per-model on purpose; see the
+      // PlatformStats comment for why only reliability is pooled.
       const stats = statsCache?.get(modelStatsKey(e.platform, e.model_id, e.endpoint_scope));
       if ((stats?.successes ?? 0) + (stats?.failures ?? 0) >= EXPLORE_MIN_SAMPLES) return false;
       // Mirror the main loop's gates below so exploration only samples
@@ -2711,7 +2800,9 @@ export interface RoutingScore {
   headroom: number;
   rateLimit: number;
   score: number;
-  totalRequests: number; // decay-weighted observations
+  totalRequests: number; // decay-weighted PLATFORM-level attempt observations (successes + failures behind the pooled reliability)
+  /** Decay-weighted observations of THIS model only (same failure definition, key_scoped excluded). The dashboard gates the per-model speed axis on this, not on totalRequests — speed is per-model, so a model with no samples of its own must show "no data" even when its platform has history (Phase 1, P1-2). */
+  modelRequests: number;
 }
 
 export function getRoutingScores(): { strategy: RoutingStrategy; keySelectionStrategy: KeySelectionStrategy; weights: RoutingWeights | null; customWeights: RoutingWeights; exploreEnabled: boolean; peakAdjusted: boolean; peakHours: PeakHoursConfig; scores: RoutingScore[] } {
@@ -2723,7 +2814,8 @@ export function getRoutingScores(): { strategy: RoutingStrategy; keySelectionStr
   // #1023 the dashboard table lists every catalog row through the chain, and
   // merging it against chain-only scores left every not-yet-opted-in row with
   // blank reliability/speed — which read as "each new chain starts from
-  // scratch" even though the underlying per-model stats are global. Rows the
+  // scratch" even though the underlying platform stats are global (pooled per
+  // platform since Phase 1). Rows the
   // chain names keep its enabled flag; the rest score as disabled. Display
   // only: routeRequest still walks getActiveChain.
   const profileId = getActiveProfileId(db);
@@ -2753,7 +2845,16 @@ export function getRoutingScores(): { strategy: RoutingStrategy; keySelectionStr
 
   const scores: RoutingScore[] = chain.map(entry => {
     const scored = scoreChainEntry(entry, weights, intelMin, intelMax, false, keyCounts, headroomCfg);
-    const stats = statsCache?.get(modelStatsKey(entry.platform, entry.model_id, entry.endpoint_scope));
+    // The score's reliability is platform-pooled (Phase 1), so the
+    // observation count shown is the platform's, not the model's — the same
+    // number for every model of one platform. Preview and routing read the
+    // same aggregate by construction: that IS the #308 alignment (preview
+    // counts what live routing counts). No separate terminal-only aggregate
+    // is kept: a model that 400s as a mid-ladder hop never terminates a
+    // request, so terminal-only reliability would show it as "no data" and
+    // hide exactly the failures routing must act on.
+    const pstats = platformStatsCache?.get(platformStatsKey(entry.platform, entry.endpoint_scope));
+    const mstats = statsCache?.get(modelStatsKey(entry.platform, entry.model_id, entry.endpoint_scope));
     return {
       modelDbId: entry.model_db_id,
       platform: entry.platform,
@@ -2766,7 +2867,8 @@ export function getRoutingScores(): { strategy: RoutingStrategy; keySelectionStr
       headroom: scored.headroom,
       rateLimit: scored.rateLimit,
       score: scored.score,
-      totalRequests: Math.round((stats?.successes ?? 0) + (stats?.failures ?? 0)),
+      totalRequests: Math.round((pstats?.successes ?? 0) + (pstats?.failures ?? 0)),
+      modelRequests: Math.round((mstats?.successes ?? 0) + (mstats?.failures ?? 0)),
     };
   }).sort((a, b) => b.score - a.score);
 
