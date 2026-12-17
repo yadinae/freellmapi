@@ -301,13 +301,19 @@ async function probeCloudflareModel(apiKey: string, modelId: string, keyId?: num
 export const CLOUDFLARE_PROBE_MAX_PER_PASS = 20;
 export const CLOUDFLARE_PROBE_BUDGET_MS = 120_000;
 
-/** Probe failures that mean "stop probing": the key cannot call (401/403),
- *  the account is rate-limited (429), or the daily neuron cap is spent —
- *  every further probe would fail the same way and burn the pass budget. */
+/** Probe failures that mean "stop probing": the key is rejected (401), the
+ *  account is rate-limited (429), or the daily neuron cap is spent — every
+ *  further probe would fail the same way and burn the pass budget. A 403 is
+ *  deliberately NOT an abort: Workers AI answers 403 per MODEL when the
+ *  model is not on the account's plan ("not available on the Workers Free
+ *  plan"), so aborting on it skips every model listed after a plan-gated
+ *  one (live 2026-12-17: deepseek-v4.1-flash-1017's 403 aborted the loop
+ *  and left 5 servable candidates unprobed). A key-wide 403 is bounded
+ *  instead by the 20-probe cap, and each such probe fails fast. */
 function isProbeAbortError(err: unknown): boolean {
   if (err instanceof CloudflareNeuronCapError) return true;
   const status = (err as { status?: unknown } | null)?.status;
-  return status === 401 || status === 403 || status === 429;
+  return status === 401 || status === 429;
 }
 
 /** Discovered model ids already present on this platform, in any provenance. */

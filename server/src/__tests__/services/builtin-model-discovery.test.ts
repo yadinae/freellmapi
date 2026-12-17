@@ -546,6 +546,31 @@ describe('built-in model discovery (#1348)', () => {
       expect(rows('cloudflare').find(r => r.model_id === '@cf/test/a')).toBeUndefined();
     });
 
+    it('P1-5 follow-up: a 403 probe does NOT abort — it is per-model plan gating', async () => {
+      // Live 2026-12-17: deepseek-v4.1-flash-1017 answered 403 "not available
+      // on the Workers Free plan" and the old abort rule left 5 servable
+      // candidates unprobed. A 403 skips that model; the loop continues.
+      addKey('cloudflare', 'testaccountid:testtoken');
+      const { probeCalls } = stubCloudflareSearchThenProbe(
+        [cfSearchEntry('@cf/test/plan-gated'), cfSearchEntry('@cf/test/ok')],
+        (model) => model === '@cf/test/plan-gated'
+          ? new Response(JSON.stringify({ error: { message: 'not available on the Workers Free plan' } }),
+            { status: 403, headers: { 'content-type': 'application/json' } })
+          : new Response(JSON.stringify({ choices: [{ message: { content: 'pong' } }] }),
+            { status: 200, headers: { 'content-type': 'application/json' } }),
+      );
+
+      const result = await runBuiltinModelDiscovery(getDb(), 'cloudflare', { explicit: true });
+
+      // parseModelCatalog sorts the discovered list, so the probe order is
+      // alphabetical, not search order — both were probed.
+      expect([...probeCalls].sort()).toEqual(['@cf/test/ok', '@cf/test/plan-gated']);
+      expect(result.added).toBe(1);
+      expect(result.probeSkipped).toBe(1);
+      expect(rows('cloudflare').find(r => r.model_id === '@cf/test/ok')).toBeDefined();
+      expect(rows('cloudflare').find(r => r.model_id === '@cf/test/plan-gated')).toBeUndefined();
+    });
+
     it('P1-5: at most 20 Cloudflare candidates are probed per pass', async () => {
       addKey('cloudflare', 'testaccountid:testtoken');
       const names = Array.from({ length: 21 }, (_, i) => `@cf/test/m${i}`);
