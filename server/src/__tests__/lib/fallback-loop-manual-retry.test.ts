@@ -22,6 +22,8 @@ import {
   type AttemptRecord,
   type FallbackHooks,
 } from '../../lib/fallback-loop.js';
+import { newHedgeAbortError } from '../../lib/error-classify.js';
+import { getAllPenalties } from '../../services/router.js';
 import type { RouteResult } from '../../services/router.js';
 
 // Distinct keyId AND modelDbId per fake route: the router's penalty map and
@@ -242,7 +244,8 @@ describe('priority same-hop retry (Phase 7)', () => {
     expect(onExhausted).toHaveBeenCalledTimes(1);
   });
 
-  it('does not retry when the wall budget cannot fit the pause', async () => {
+  it('does not retry when the wall budget cannot fit the pause plus a minimum dispatch run (P2-4)', async () => {
+    // 3000ms pause + 1000ms minimum dispatch run = 4000ms > 3500ms budget.
     const routeA = fakeRoute({ strategy: 'priority' });
     const routeB = fakeRoute({ strategy: 'priority' });
     let routed = 0;
@@ -253,13 +256,125 @@ describe('priority same-hop retry (Phase 7)', () => {
     const p = runFallbackLoop(hooksSkeleton({
       route: () => (routed++ === 0 ? routeA : routeB),
       dispatch,
-      timeBudgetMs: 1000,
+      timeBudgetMs: 3500,
     }));
     await p;
     expect(dispatch.mock.calls.map(c => (c[0] as RouteResult).modelDbId)).toEqual([
       routeA.modelDbId, routeB.modelDbId,
     ]);
   });
+
+  it('retries when the wall budget fits the pause plus the minimum dispatch run (P2-4)', async () => {
+    // 3000ms pause + 1000ms minimum dispatch run = 4000ms < 4500ms budget.
+    const route = fakeRoute({ strategy: 'priority' });
+    const dispatch = vi.fn(async () => {
+      if (dispatch.mock.calls.length === 1) throw err429();
+      return 'done' as const;
+    });
+    const p = runFallbackLoop(hooksSkeleton({ route: () => route, dispatch, timeBudgetMs: 4500 }));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(3000);
+    await p;
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry when the client disconnects during the pause', async () => {
+    const route = fakeRoute({ strategy: 'priority' });
+    const onExhausted = vi.fn();
+    let gone = false;
+    const dispatch = vi.fn(async () => { throw err429(); });
+    const p = runFallbackLoop(hooksSkeleton({
+      route: () => route, dispatch, onExhausted,
+      clientGone: () => gone,
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    gone = true;
+    await vi.advanceTimersByTimeAsync(2000);
+    await p;
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(onExhausted).not.toHaveBeenCalled();
+  });
+
+  it('books the first failure when the retry fails with a different error (P2-1)', async () => {
+    // First error 429, retry error 503: the hop must be booked as the 429
+    // (whole-row skip + the heavier 429 penalty, counted once) — not as
+    // the retry's 503 (platform skip + the light penalty).
+    const routeA = fakeRoute({ strategy: 'priority' });
+    const routeB = fakeRoute({ strategy: 'priority' });
+    const state = newFallbackState();
+    let routed = 0;
+    const dispatch = vi.fn(async (r: RouteResult) => {
+      if (r.modelDbId === routeA.modelDbId) {
+        if (dispatch.mock.calls.filter(c => (c[0] as RouteResult).modelDbId === routeA.modelDbId).length === 1) throw err429();
+        throw Object.assign(new Error('API error 503: unavailable'), { status: 503 });
+      }
+      return 'done' as const;
+    });
+    const p = runFallbackLoop(hooksSkeleton({
+      state,
+      route: () => (routed++ === 0 ? routeA : routeB),
+      dispatch,
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(3000);
+    await p;
+    expect(dispatch.mock.calls.map(c => (c[0] as RouteResult).modelDbId)).toEqual([
+      routeA.modelDbId, routeA.modelDbId, routeB.modelDbId,
+    ]);
+    expect(state.skipModels.has(routeA.modelDbId)).toBe(true);
+    const penalty = getAllPenalties().find(p => p.modelDbId === routeA.modelDbId);
+    expect(penalty?.count).toBe(1);
+    expect(penalty?.penalty).toBe(3); // PENALTY_PER_429, not the 503's +1
+  });
+
+  it('does not burn a retry when the breaker would trip on this failure (P2-2)', async () => {
+    const routeA = fakeRoute({ strategy: 'priority' });
+    const routeB = fakeRoute({ strategy: 'priority' });
+    let routed = 0;
+    const onExhausted = vi.fn();
+    const dispatch = vi.fn(async (r: RouteResult) => {
+      if (r.modelDbId === routeA.modelDbId) throw err429();
+      return 'done' as const;
+    });
+    const p = runFallbackLoop(hooksSkeleton({
+      route: () => (routed++ === 0 ? routeA : routeB),
+      dispatch,
+      onExhausted,
+      breakerLimit: 1,
+    }));
+    await p;
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(onExhausted).toHaveBeenCalledTimes(1);
+  });
+
+  it('a stalled retry dispatch is hedge-aborted at the remaining wall budget (P1-1)', async () => {
+    // Real timers: the 3s pause plus the ~2s remaining budget are wall-clock.
+    // On the pre-fix code the retry dispatch has no hedge timer (attempt 0
+    // never arms one), so this test hangs and times out there.
+    vi.useRealTimers();
+    const hedgeAbort = new AbortController();
+    const route = fakeRoute({ strategy: 'priority' });
+    const onExhausted = vi.fn();
+    const dispatch = vi.fn()
+      .mockImplementationOnce(async () => { throw err429(); })
+      .mockImplementationOnce(async () => {
+        return await new Promise((_resolve, reject) => {
+          hedgeAbort.signal.addEventListener('abort', () => reject(newHedgeAbortError()), { once: true });
+        });
+      });
+    const p = runFallbackLoop(hooksSkeleton({
+      route: () => route, dispatch, onExhausted,
+      timeBudgetMs: 5000,
+      maxRetries: 5,
+      abortInFlight: () => hedgeAbort.abort(newHedgeAbortError()),
+    }));
+    await p;
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(onExhausted).toHaveBeenCalledTimes(1);
+    expect(onExhausted.mock.calls[0][1].timedOut).toBe(true);
+  }, 15000);
 });
 
 describe('priority whole-row skip on 429/401 (Phase 7)', () => {
@@ -289,7 +404,7 @@ describe('priority whole-row skip on 429/401 (Phase 7)', () => {
   it('recordAuthFailure rules out the whole model on a priority 401', () => {
     const route = fakeRoute({ strategy: 'priority' });
     const state = newFallbackState();
-    recordAuthFailure(route, state);
+    recordAuthFailure(route, state, Object.assign(new Error('API error 401: Unauthorized'), { status: 401 }));
     expect(state.skipModels.has(route.modelDbId)).toBe(true);
     expect(state.skipKeys.has(`fake:fake-model:${route.keyId}`)).toBe(true);
   });
@@ -297,7 +412,18 @@ describe('priority whole-row skip on 429/401 (Phase 7)', () => {
   it('recordAuthFailure keeps the sibling-key path on a non-priority 401', () => {
     const route = fakeRoute({ strategy: 'balanced' });
     const state = newFallbackState();
-    recordAuthFailure(route, state);
+    recordAuthFailure(route, state, Object.assign(new Error('API error 401: Unauthorized'), { status: 401 }));
+    expect(state.skipModels.has(route.modelDbId)).toBe(false);
+    expect(state.skipKeys.has(`fake:fake-model:${route.keyId}`)).toBe(true);
+  });
+
+  it('recordAuthFailure keeps the sibling-key path on a priority 403 invalid-key (P2-5)', () => {
+    // A 403 that merely says the key is invalid is dead-key evidence, but
+    // the written intent covers 401 only — a sibling key for the same model
+    // may still be valid, so the whole row stays.
+    const route = fakeRoute({ strategy: 'priority' });
+    const state = newFallbackState();
+    recordAuthFailure(route, state, Object.assign(new Error('403 {"type":"auth_error","message":"Invalid API key"}'), { status: 403 }));
     expect(state.skipModels.has(route.modelDbId)).toBe(false);
     expect(state.skipKeys.has(`fake:fake-model:${route.keyId}`)).toBe(true);
   });

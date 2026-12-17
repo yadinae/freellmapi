@@ -2657,7 +2657,10 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
     // empty tier falls through to plain auto, as on /v1/messages.
     groupChain = aliasTierChain;
     stickyStrategyKey = `tier:${aliasTierChain[0]!.model_db_id}`;
-    const sticky = isPriorityRouting ? undefined : getStickyModel(sessionMessages, sessionIdHeader, stickyStrategyKey);
+    // P2-6: the strict group chain is what routeRequest walks here, so the
+    // sticky decision resolves from it — not from resolvedChain, whose
+    // preset (if any) does not apply to this chain.
+    const sticky = resolveRequestStrategy(groupChain, resolvedChain?.strategyOverride) === 'priority' ? undefined : getStickyModel(sessionMessages, sessionIdHeader, stickyStrategyKey);
     preferredModel = (sticky != null && groupChain.some(r => r.model_db_id === sticky)) ? sticky : undefined;
   } else if (isAutoModel(requestedModel)) {
     preferredModel = isPriorityRouting ? undefined : resolveStickyPreference(getStickyModel(sessionMessages, sessionIdHeader, strategyKey), resolvedChain?.chain);
@@ -2700,7 +2703,9 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
       }
       stickyStrategyKey = requestedModel;
       strictPinnedModel = requestedModel;
-      const sticky = isPriorityRouting ? undefined : getStickyModel(sessionMessages, sessionIdHeader, stickyStrategyKey);
+      // P2-6: same as the tier branch above — resolve from the strict group
+      // chain routeRequest will walk, not from resolvedChain.
+      const sticky = resolveRequestStrategy(groupChain, resolvedChain?.strategyOverride) === 'priority' ? undefined : getStickyModel(sessionMessages, sessionIdHeader, stickyStrategyKey);
       // Only prefer the sticky member if it's actually IN this group — passing a
       // non-member as preferredModelDbId would make routeRequest inject an
       // off-group model and break strict pinning.

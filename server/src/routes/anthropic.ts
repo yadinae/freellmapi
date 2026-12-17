@@ -862,7 +862,11 @@ export async function handleMessages(req: Request, res: Response): Promise<void>
   // The explicit pin in resolved.preferredModelDbId is unaffected; only the
   // sticky reads below are guarded. Sticky WRITES on success stay: the entry
   // is the conversation's memory, and other strategies still read it.
-  const isPriorityRouting = resolveRequestStrategy(resolvedChain?.chain, resolvedChain?.strategyOverride) === 'priority';
+  // Resolved from the same chain routeRequest walks (the strict group chain
+  // when one is pinned, else resolvedChain) — P2-6: a group chain carries no
+  // preset, so resolving from resolvedChain alone could disagree with the
+  // route when the active chain carries one.
+  const isPriorityRouting = resolveRequestStrategy(groupChain ?? resolvedChain?.chain, resolvedChain?.strategyOverride) === 'priority';
   if (groupChain) {
     // The strict chain already fixes the model; the only preference left is
     // which member served this session last. Passing a non-member would make

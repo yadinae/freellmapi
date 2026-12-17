@@ -1467,6 +1467,12 @@ function orderChain(chain: ChainRow[], strategy: RoutingStrategy, sampled = true
     // dense-rank design this replaces is documented in git history: the
     // penalty was denominated in priority positions and capped at 10, so it
     // could never reorder chains spaced wider than that.)
+    // Phase 7 review P2-7: `tier` stays the primary key here on purpose.
+    // match_tier is not a score — it separates literal chain members (tier
+    // 0) from auto-derived demoted group members (tier 1, #651), so a
+    // demoted member can never jump ahead of a literal member the operator
+    // placed above it. Within a tier the order is strictly the stored
+    // priority, then the original index. Deliberate and unchanged.
     return chain
       .map((e, i) => ({ e, i }))
       .sort((a, b) => tier(a.e) - tier(b.e) || a.e.priority - b.e.priority || a.i - b.i)
@@ -1558,7 +1564,7 @@ function cachesEnabled(): boolean {
   return process.env.NODE_ENV !== 'test';
 }
 
-function getActiveChain(db: Db): ChainRow[] {
+export function getActiveChain(db: Db): ChainRow[] {
   const profileId = getActiveProfileId(db);
   if (cachesEnabled() && chainCache && chainCache.db === db && chainCache.profileId === profileId
       && Date.now() - chainCache.at < CHAIN_CACHE_TTL_MS) {

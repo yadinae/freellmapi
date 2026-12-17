@@ -851,14 +851,29 @@ function triggerKeyRevalidation(platform: string, keyId: number): void {
  * this request, bench the model+key for the health-cycle window, and start an
  * immediate revalidation. Deliberately NO model penalty and NO limit-learning —
  * a bad key says nothing about the model's health.
+ *
+ * Phase 7 review P2-5: the priority whole-row skip below applies to
+ * 401-class errors only. A 403 that merely says "invalid key" is the same
+ * dead-key evidence, but the written intent covers 401; a sibling key for
+ * the same model may still be valid, so it keeps the sibling-key rotation
+ * instead of losing the whole row. `err` is optional for callers that do
+ * not have the error (tests, fusion); omitted means the historical 401 path.
  */
-export function recordAuthFailure(route: RouteResult, state: FallbackState): void {
+function isUnauthorizedClassError(err: any): boolean {
+  const status = typeof err?.status === 'number' ? err.status : 0;
+  if (status === 401) return true;
+  if (status !== 0) return false;
+  const msg = (err?.message ?? '').toLowerCase();
+  return msg.includes('401') || msg.includes('unauthorized') || msg.includes('authentication failed');
+}
+
+export function recordAuthFailure(route: RouteResult, state: FallbackState, err?: any): void {
   state.skipKeys.add(`${route.platform}:${route.modelId}:${route.keyId}`);
   // Phase 7: in priority mode a dead key takes the whole row with it — a 401
   // is the key's verdict, but manual order means the next ROW, not a sibling
   // key. The immediate revalidation below still runs, so the key recovers
   // for future requests.
-  if (route.strategy === 'priority') state.skipModels.add(route.modelDbId);
+  if (route.strategy === 'priority' && isUnauthorizedClassError(err ?? { status: 401 })) state.skipModels.add(route.modelDbId);
   setCooldown(route.platform, route.modelId, route.keyId, AUTH_FAILURE_COOLDOWN_MS);
   triggerKeyRevalidation(route.platform, route.keyId);
 }
@@ -1747,10 +1762,14 @@ export interface FallbackHooks {
 const MANUAL_RETRY_TRANSIENT_CLASSES = new Set(['rate_limited', 'upstream_error', 'timeout', 'empty_completion']);
 const MANUAL_RETRY_PAUSE_MS = 3000;
 const MANUAL_RETRY_MAX_PAUSE_MS = 10_000;
+// Minimum useful run-time for a retried dispatch, reserved by the retry gate
+// (P2-4): a retry that starts with less than ~1s of wall budget left cannot
+// do real work before the hedge aborts it, so it is not worth starting.
+const MANUAL_RETRY_MIN_DISPATCH_MS = 1000;
 
 function manualRetryPauseMs(err: any): number {
   const stated = typeof err?.retryAfterMs === 'number' && Number.isFinite(err.retryAfterMs) ? err.retryAfterMs : undefined;
-  return Math.min(stated ?? MANUAL_RETRY_PAUSE_MS, MANUAL_RETRY_MAX_PAUSE_MS);
+  return Math.max(0, Math.min(stated ?? MANUAL_RETRY_PAUSE_MS, MANUAL_RETRY_MAX_PAUSE_MS));
 }
 
 const manualRetrySleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
@@ -2002,7 +2021,7 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     // catch below that this attempt stalled on its own, so it fails over
     // instead of rendering exhaustion. When the budget timer would fire first,
     // it wins (cap skipped) and behaves as before.
-    const upstreamWatch: UpstreamStreamWatch | undefined = attemptSilentMs > 0 ? {
+    const buildUpstreamWatch = (): UpstreamStreamWatch | undefined => attemptSilentMs > 0 ? {
       opened: (patienceMs: number) => {
         if (silentSettled || silentTimer) return;
         // A platform that declared a longer first-byte patience (or none at
@@ -2030,6 +2049,46 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
       },
       activity: settleSilentCap,
     } : undefined;
+    let upstreamWatch = buildUpstreamWatch();
+    // Phase 7 review P1-1/P2-3: the same-hop retry re-dispatches through a
+    // FRESH watch. The first dispatch's watch is spent by then: its silent
+    // cap latched on the first body byte (an empty completion IS a body that
+    // arrived), its silentTimer may fire mid-pause and mislabel the retry's
+    // own hedge abort as a silent-window 504, and the hedge timer only arms
+    // for attempt > 1 and is one-shot — so a retry that stalls after the
+    // first dispatch opened a stream would run unbounded, past the wall
+    // budget, to the dispatch layer's ~120s deadline. Reset everything
+    // before the retry: fresh silent state, a fresh hedge timer for the
+    // REMAINING budget (the retry is a second dispatch inside this hop, so
+    // it gets budget protection regardless of the attempt index), and a
+    // fresh watch. Returns false when no wall budget remains, in which case
+    // the caller skips the retry and books the first failure normally.
+    const resetWatchForRetry = (): boolean => {
+      if (hedgeTimer) {
+        clearTimeout(hedgeTimer);
+        hedgeTimer = undefined;
+      }
+      if (silentTimer) {
+        clearTimeout(silentTimer);
+        silentTimer = undefined;
+      }
+      silentCapFired = false;
+      silentSettled = false;
+      if (budgetMs > 0) {
+        const remaining = budgetMs - (Date.now() - startedAt);
+        if (remaining <= 0) return false;
+        if (hooks.abortInFlight) {
+          hedgeTimer = setTimeout(() => {
+            hedgeTimer = undefined;
+            settleSilentCap(); // one abort per attempt
+            console.log(`[FallbackLoop] retry time budget (${budgetMs}ms) expired with no first byte on ${route.platform}/${route.modelId} — aborting stalled upstream`);
+            hooks.abortInFlight?.();
+          }, remaining);
+        }
+      }
+      upstreamWatch = buildUpstreamWatch();
+      return true;
+    };
     let outcome: DispatchOutcome | undefined;
     try {
       // #590 (per-key proxy): if THIS key carries its own proxy URL, route the
@@ -2118,7 +2177,10 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
       if (isKeyAuthError(err)) {
         // KEY-fatal, not request-fatal: rotate past the bad key and revalidate
         // it immediately instead of 502-ing while healthy routes sit idle.
-        recordAuthFailure(route, hooks.state);
+        // The error rides along so the priority whole-row skip applies to
+        // 401-class failures only (P2-5: a 403 invalid-key keeps the
+        // sibling-key rotation).
+        recordAuthFailure(route, hooks.state, err);
         attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass: 'auth' });
         traceAttempt('auth', err);
         lastError = err;
@@ -2144,58 +2206,91 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
         const errorClass = classifyAttemptError(err);
         let failure = err;
         let retried = false;
+        // The first failure's bookkeeping (cooldown/penalty/skip state) is
+        // recorded exactly once per hop: before the retry when a retry runs
+        // (P2-1), or in the normal path below when it does not.
+        let firstFailureBooked = false;
+        let firstExempt = false;
+        // P2-2: the breaker is a pool-health safety valve — if this failure
+        // would trip it, do not burn a retry dispatch first. This read-only
+        // check mirrors stopIfBreakerTripped without consuming a count; the
+        // normal path below still trips it for this hop.
+        const breakerWouldTrip = breaker.limit > 0 && breaker.consecutive + 1 >= breaker.limit;
         if (
           route.strategy === 'priority'
           && MANUAL_RETRY_TRANSIENT_CLASSES.has(errorClass)
           && err?.skipBench !== true
           && attempts.length + 2 <= maxRetries
-          && (baseBudgetMs <= 0 || Date.now() - startedAt + manualRetryPauseMs(err) < baseBudgetMs)
+          && !breakerWouldTrip
+          // P2-4: the gate uses THIS attempt's budget (budgetMs — an
+          // endpoint-specific allowance can be smaller than the base
+          // budget), and reserves a minimum run-time for the retried
+          // dispatch on top of the pause.
+          && (budgetMs <= 0 || Date.now() - startedAt + manualRetryPauseMs(err) + MANUAL_RETRY_MIN_DISPATCH_MS < budgetMs)
           && !hooks.clientGone?.()
         ) {
           const pauseMs = manualRetryPauseMs(err);
-          attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass });
-          traceAttempt(errorClass, err);
-          lastError = err;
           await manualRetrySleep(pauseMs);
           if (hooks.clientGone?.()) {
             console.log(`[FallbackLoop] client disconnected during the manual-retry pause on ${route.platform}/${route.modelId} — stopping without a retry`);
             return;
           }
-          dispatchStartedAt = Date.now();
-          try {
-            outcome = await withModelEgress(route.egress, () => withKeyProxy(route.proxyUrl, () => runWithUpstreamWatch(upstreamWatch, () => hooks.dispatch(route, attempt, { disarmHedge }))));
-            retried = true;
-          } catch (retryErr: any) {
-            if (isClientAbortError(retryErr)) {
-              const elapsedMs = Date.now() - startedAt;
-              console.log(`[FallbackLoop] client disconnected mid-attempt on ${route.platform}/${route.modelId} — upstream canceled, stopping without benching`);
-              logRequest(route.platform, route.modelId, route.keyId, 'canceled', 0, 0, elapsedMs,
-                `client disconnected after ${(elapsedMs / 1000).toFixed(1)}s; upstream request canceled`);
-              traceAttempt('client_abort');
-              return;
-            }
-            if (isHedgeAbortError(retryErr)) {
-              if (silentCapFired) {
-                failure = Object.assign(
-                  new Error(`upstream stalled: no bytes from ${route.platform}/${route.modelId} within ${attemptSilentMs}ms of the stream opening (attempt silent-window timeout)`),
-                  { status: 504 },
-                );
-              } else {
-                console.log(`[FallbackLoop] retry time budget expired mid-attempt on ${route.platform}/${route.modelId} — rendering timedOut exhaustion without benching`);
-                onExhausted(
-                  exhaustedRetryError(lastError, maxRetries, { attempts, timedOut: true, budgetMs }),
-                  { attempts, timedOut: true },
-                );
-                traceAttempt('timeout', retryErr);
+          // P1-1: rebuild the watch before re-dispatching (fresh silent
+          // state + a hedge timer for the REMAINING budget). When the
+          // budget ran out during the pause the retry is skipped and the
+          // first failure is booked by the normal path below
+          // (firstFailureBooked stays false).
+          if (resetWatchForRetry()) {
+            // P2-1: book the first failure's cooldown/penalty NOW, before
+            // the retry. Booking the retry's error too would double-count
+            // the hop (two cooldowns, two penalties); booking neither
+            // would lose the first 429's key-cooldown ladder and leave
+            // logFailure (already called for the first error above) and
+            // the routing state disagreeing about what failed.
+            firstExempt = recordRetryableFailure(route, err, hooks.state);
+            firstFailureBooked = true;
+            attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass });
+            traceAttempt(errorClass, err);
+            lastError = err;
+            dispatchStartedAt = Date.now();
+            try {
+              outcome = await withModelEgress(route.egress, () => withKeyProxy(route.proxyUrl, () => runWithUpstreamWatch(upstreamWatch, () => hooks.dispatch(route, attempt, { disarmHedge }))));
+              retried = true;
+            } catch (retryErr: any) {
+              if (isClientAbortError(retryErr)) {
+                const elapsedMs = Date.now() - startedAt;
+                console.log(`[FallbackLoop] client disconnected mid-attempt on ${route.platform}/${route.modelId} — upstream canceled, stopping without benching`);
+                logRequest(route.platform, route.modelId, route.keyId, 'canceled', 0, 0, elapsedMs,
+                  `client disconnected after ${(elapsedMs / 1000).toFixed(1)}s; upstream request canceled`);
+                traceAttempt('client_abort');
                 return;
               }
-            } else {
-              failure = retryErr;
+              if (isHedgeAbortError(retryErr)) {
+                if (silentCapFired) {
+                  failure = Object.assign(
+                    new Error(`upstream stalled: no bytes from ${route.platform}/${route.modelId} within ${attemptSilentMs}ms of the stream opening (attempt silent-window timeout)`),
+                    { status: 504 },
+                  );
+                } else {
+                  console.log(`[FallbackLoop] retry time budget expired mid-attempt on ${route.platform}/${route.modelId} — rendering timedOut exhaustion without benching`);
+                  onExhausted(
+                    exhaustedRetryError(lastError, maxRetries, { attempts, timedOut: true, budgetMs }),
+                    { attempts, timedOut: true },
+                  );
+                  traceAttempt('timeout', retryErr);
+                  return;
+                }
+              } else {
+                failure = retryErr;
+              }
             }
           }
         }
         if (!retried) {
-          const exempt = recordRetryableFailure(route, failure, hooks.state);
+          // P2-1: when a retry ran, the first failure is already booked
+          // (above); booking the retry's error too would double-count the
+          // hop. When no retry ran, book the (only) failure here as before.
+          const exempt = firstFailureBooked ? firstExempt : recordRetryableFailure(route, failure, hooks.state);
           // An in-band provider error that arrives only after the attempt has
           // silently consumed most of the operator's whole budget (#1218 Gap 3:
           // nvidia ran 140.7s before surfacing "Service temporarily overloaded",

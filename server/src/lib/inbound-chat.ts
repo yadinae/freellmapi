@@ -11,6 +11,8 @@ import {
   resolveStickyPreference,
   routingReserveTokens,
   resolveModelGroupCandidates,
+  resolveRequestStrategy,
+  getActiveChain,
   type ChainRow,
   type RouteResult,
 } from '../services/router.js';
@@ -106,30 +108,47 @@ interface ResolvedPin {
   pinnedLabel: string | null;
 }
 
-function resolvePin(model: string | undefined, messages: ChatMessage[], sessionId?: string): ResolvedPin {
+export function resolvePin(model: string | undefined, messages: ChatMessage[], sessionId?: string): ResolvedPin {
   const requested = model?.trim();
   const auto = !requested || requested.toLowerCase() === 'auto' || requested.toLowerCase().startsWith('auto:');
+  const db = getDb();
+
+  // Resolve the strict group chain first (named-model group pins only): the
+  // strategy check below must see the same chain routeRequest will see.
+  let strictChain: ChainRow[] | undefined;
+  if (!auto) {
+    const resolved = isUnifyEnabled()
+      ? resolveRequestedIdForDispatch(requested, getModelGroups())
+      : null;
+    const members = resolved?.memberDbIds ?? null;
+    if (members?.length) {
+      strictChain = resolveModelGroupCandidates(members, resolved!.demotedDbIds);
+      if (strictChain.length === 0) {
+        const err = new Error(`Model '${requested}' has no enabled provider with a usable key`) as Error & { status?: number; code?: string };
+        err.status = 503;
+        err.code = 'no_providers_configured';
+        throw err;
+      }
+    }
+  }
+
+  // Phase 7: in priority (manual) mode the sticky-session preference is
+  // ignored — every turn starts from the chain head, like OpenLLM manual.
+  // Resolved from exactly the chain routeRequest will walk (the pinned
+  // strict chain, else the active chain; no strategy override on this
+  // surface), so the sticky decision can never drift from route.strategy.
+  // An explicit client pin (a named model id) still pins.
+  const isPriorityRouting = resolveRequestStrategy(strictChain ?? getActiveChain(db)) === 'priority';
+
   if (auto) {
     return {
-      preferredModel: resolveStickyPreference(getStickyModel(messages, sessionId)),
+      preferredModel: isPriorityRouting ? undefined : resolveStickyPreference(getStickyModel(messages, sessionId)),
       pinnedLabel: null,
     };
   }
 
-  const db = getDb();
-  const resolved = isUnifyEnabled()
-    ? resolveRequestedIdForDispatch(requested, getModelGroups())
-    : null;
-  const members = resolved?.memberDbIds ?? null;
-  if (members?.length) {
-    const strictChain = resolveModelGroupCandidates(members, resolved!.demotedDbIds);
-    if (strictChain.length === 0) {
-      const err = new Error(`Model '${requested}' has no enabled provider with a usable key`) as Error & { status?: number; code?: string };
-      err.status = 503;
-      err.code = 'no_providers_configured';
-      throw err;
-    }
-    const sticky = getStickyModel(messages, sessionId, requested);
+  if (strictChain) {
+    const sticky = isPriorityRouting ? undefined : getStickyModel(messages, sessionId, requested);
     return {
       preferredModel: sticky != null && strictChain.some(row => row.model_db_id === sticky)
         ? sticky
