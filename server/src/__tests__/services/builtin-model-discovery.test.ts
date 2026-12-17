@@ -11,6 +11,7 @@ import {
   registerDiscoveredModels,
   resetBuiltinDiscoveryThrottle,
   runBuiltinModelDiscovery,
+  runBuiltinModelDiscoveryExclusive,
   triggerBuiltinModelDiscovery,
 } from '../../services/builtin-model-discovery.js';
 import { parseModelCatalog } from '../../services/model-discovery.js';
@@ -337,6 +338,7 @@ describe('built-in model discovery (#1348)', () => {
         paidSkipped: 1,
         routerSkipped: 1,
         probePending: 0,
+        wouldPrune: [],
       }]);
       expect(result.added).toBe(1);
       expect(mock).toHaveBeenCalledTimes(1);
@@ -402,6 +404,214 @@ describe('built-in model discovery (#1348)', () => {
       const key = getDb().prepare('SELECT * FROM api_keys WHERE platform = ?').get('cloudflare') as any;
       const found = await discoverCloudflareModels(key);
       expect(found.map(m => m.id)).toEqual(['@cf/test/chat-a']);
+    });
+  });
+
+  // Phase 6 adversarial-review fixes (2026-12-17): dry-run write-freedom,
+  // supplement staleness, probe bounds/abort, probe content criterion,
+  // Cloudflare search hardening, single-flight guard.
+  describe('review fixes', () => {
+    function quotaObservationCount(): number {
+      return (getDb().prepare('SELECT COUNT(*) AS c FROM provider_quota_state').get() as { c: number }).c;
+    }
+
+    function stubModelsWithQuotaHeaders(ids: string[]) {
+      const mock = vi.fn(async () => new Response(
+        JSON.stringify({ object: 'list', data: ids.map(id => ({ id })) }),
+        { status: 200, headers: { 'content-type': 'application/json', 'x-ratelimit-limit-requests': '100', 'x-ratelimit-remaining-requests': '99' } },
+      ));
+      globalThis.fetch = mock as any;
+      return mock;
+    }
+
+    function sqliteDaysAgo(days: number): string {
+      return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString().replace('T', ' ').slice(0, 19);
+    }
+
+    function seedDiscovered(platform: string, modelId: string, lastSeen: string | null): number {
+      const info = getDb().prepare(`
+        INSERT INTO models (platform, model_id, display_name, intelligence_rank, speed_rank, size_label, source, last_seen_at, enabled)
+        VALUES (?, ?, ?, 10, 5, 'Large', 'discovered', ?, 1)
+      `).run(platform, modelId, modelId, lastSeen);
+      const id = Number(info.lastInsertRowid);
+      getDb().prepare('INSERT INTO fallback_config (model_db_id, priority, enabled) VALUES (?, ?, 1)').run(id, 1);
+      return id;
+    }
+
+    function lastSeenAt(platform: string, modelId: string): string | null {
+      const row = getDb().prepare('SELECT last_seen_at FROM models WHERE platform = ? AND model_id = ?').get(platform, modelId) as { last_seen_at: string | null } | undefined;
+      return row?.last_seen_at ?? null;
+    }
+
+    it('P1-3: a dry-run records no quota observations, a real run does', async () => {
+      addKey('modelscope');
+      stubModelsWithQuotaHeaders(['Qwen/Qwen3.5-27B']);
+
+      const preview = await runBuiltinModelDiscovery(getDb(), 'modelscope', { dryRun: true });
+      expect(preview.added).toBe(1);
+      expect(quotaObservationCount()).toBe(0);
+
+      const real = await runBuiltinModelDiscovery(getDb(), 'modelscope', { explicit: true });
+      expect(real.added).toBe(1);
+      expect(quotaObservationCount()).toBeGreaterThan(0);
+    });
+
+    it('P1-4: a real pass prunes rows unseen for 14 days, keeps recent and NULL rows', async () => {
+      const db = getDb();
+      addKey('modelscope');
+      const staleId = seedDiscovered('modelscope', 'Qwen/old-model', sqliteDaysAgo(15));
+      seedDiscovered('modelscope', 'Qwen/recent-model', sqliteDaysAgo(1));
+      seedDiscovered('modelscope', 'Qwen/legacy-model', null);
+      stubModels(['Qwen/new-model']);
+
+      const result = await runBuiltinModelDiscovery(db, 'modelscope', { explicit: true });
+
+      expect(result.prunedStale).toBe(1);
+      expect(result.added).toBe(1);
+      expect(rows('modelscope').map(r => r.model_id)).toEqual(['Qwen/legacy-model', 'Qwen/new-model', 'Qwen/recent-model']);
+      expect(db.prepare('SELECT 1 FROM fallback_config WHERE model_db_id = ?').get(staleId)).toBeUndefined();
+      expect(lastSeenAt('modelscope', 'Qwen/new-model')).not.toBeNull();
+    });
+
+    it('P1-4: a seen row gets its last_seen_at refreshed instead of pruned', async () => {
+      const db = getDb();
+      addKey('modelscope');
+      seedDiscovered('modelscope', 'Qwen/seen-model', sqliteDaysAgo(13));
+      stubModels(['Qwen/seen-model', 'Qwen/other-model']);
+
+      const before = lastSeenAt('modelscope', 'Qwen/seen-model')!;
+      const result = await runBuiltinModelDiscovery(db, 'modelscope', { explicit: true });
+
+      expect(result.prunedStale).toBe(0);
+      expect(rows('modelscope').map(r => r.model_id)).toContain('Qwen/seen-model');
+      expect(lastSeenAt('modelscope', 'Qwen/seen-model')! > before).toBe(true);
+    });
+
+    it('P1-4: a dry-run reports wouldPrune and deletes nothing', async () => {
+      const db = getDb();
+      addKey('modelscope');
+      seedDiscovered('modelscope', 'Qwen/old-model', sqliteDaysAgo(15));
+      stubModels(['Qwen/new-model']);
+
+      const result = await runBuiltinModelDiscovery(db, 'modelscope', { dryRun: true });
+
+      expect(result.prunedStale).toBe(0);
+      expect(result.preview?.[0]?.wouldPrune).toEqual(['Qwen/old-model']);
+      expect(rows('modelscope').map(r => r.model_id)).toEqual(['Qwen/old-model']);
+    });
+
+    it('registerDiscoveredModels stamps last_seen_at on insert', async () => {
+      const created = registerDiscoveredModels(getDb(), 'siliconflow', [{ modelId: 'x-model' }], { explicit: true });
+      expect(created.created).toEqual(['x-model']);
+      expect(lastSeenAt('siliconflow', 'x-model')).not.toBeNull();
+    });
+
+    function stubCloudflareSearchThenProbe(
+      searchResult: Array<Record<string, unknown>>,
+      probe: (model: string) => Response,
+    ) {
+      const probeCalls: string[] = [];
+      const mock = vi.fn(async (url: unknown, init?: RequestInit) => {
+        const u = String(url);
+        if (u.includes('/ai/models/search')) {
+          return new Response(JSON.stringify({ success: true, result: searchResult }),
+            { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        if (u.includes('/ai/v1/chat/completions')) {
+          const model = JSON.parse(String(init?.body ?? '{}')).model as string;
+          probeCalls.push(model);
+          return probe(model);
+        }
+        throw new Error(`unexpected url ${u}`);
+      });
+      globalThis.fetch = mock as any;
+      return { mock, probeCalls };
+    }
+
+    const cfSearchEntry = (name: string) => ({ name, task: { name: 'Text Generation' } });
+
+    it('P1-5: a 429 probe aborts the loop — the rest stay unprobed', async () => {
+      addKey('cloudflare', 'testaccountid:testtoken');
+      const { probeCalls } = stubCloudflareSearchThenProbe(
+        [cfSearchEntry('@cf/test/a'), cfSearchEntry('@cf/test/b'), cfSearchEntry('@cf/test/c')],
+        () => new Response(JSON.stringify({ error: { message: 'rate limited' } }),
+          { status: 429, headers: { 'content-type': 'application/json' } }),
+      );
+
+      const result = await runBuiltinModelDiscovery(getDb(), 'cloudflare', { explicit: true });
+
+      expect(probeCalls).toHaveLength(1);
+      expect(result.added).toBe(0);
+      expect(result.probeSkipped).toBe(3);
+      expect(rows('cloudflare').find(r => r.model_id === '@cf/test/a')).toBeUndefined();
+    });
+
+    it('P1-5: at most 20 Cloudflare candidates are probed per pass', async () => {
+      addKey('cloudflare', 'testaccountid:testtoken');
+      const names = Array.from({ length: 21 }, (_, i) => `@cf/test/m${i}`);
+      const { probeCalls } = stubCloudflareSearchThenProbe(
+        names.map(cfSearchEntry),
+        () => new Response(JSON.stringify({ choices: [{ message: { content: 'pong' } }] }),
+          { status: 200, headers: { 'content-type': 'application/json' } }),
+      );
+
+      const result = await runBuiltinModelDiscovery(getDb(), 'cloudflare', { explicit: true });
+
+      expect(probeCalls).toHaveLength(20);
+      expect(result.added).toBe(20);
+      expect(result.probeSkipped).toBe(1);
+    });
+
+    it('P2-5: a probe with empty content fails unless it hit the output cap', async () => {
+      addKey('cloudflare', 'testaccountid:testtoken');
+      stubCloudflareSearchThenProbe(
+        [cfSearchEntry('@cf/test/empty-stop'), cfSearchEntry('@cf/test/empty-length')],
+        (model) => {
+          const finish = model === '@cf/test/empty-length' ? 'length' : 'stop';
+          return new Response(JSON.stringify({ choices: [{ message: { content: '' }, finish_reason: finish }] }),
+            { status: 200, headers: { 'content-type': 'application/json' } });
+        },
+      );
+
+      const result = await runBuiltinModelDiscovery(getDb(), 'cloudflare', { explicit: true });
+
+      expect(result.added).toBe(1);
+      expect(result.probeSkipped).toBe(1);
+      expect(rows('cloudflare').find(r => r.model_id === '@cf/test/empty-length')).toBeDefined();
+      expect(rows('cloudflare').find(r => r.model_id === '@cf/test/empty-stop')).toBeUndefined();
+    });
+
+    it('P2-7: Cloudflare search rejects a failure payload and accepts string/cased tasks', async () => {
+      addKey('cloudflare', 'testaccountid:testtoken');
+      globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ success: false, result: [], errors: [{ message: 'bad account' }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } })) as any;
+      const key = getDb().prepare('SELECT * FROM api_keys WHERE platform = ?').get('cloudflare') as any;
+      await expect(discoverCloudflareModels(key)).rejects.toThrow('reported failure');
+
+      globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ success: true, result: [
+        { name: '@cf/test/bare-string', task: 'Text Generation' },
+        { name: '@cf/test/lower', task: { name: 'text generation' } },
+        { name: '@cf/test/no-task' },
+        { name: '@cf/test/other', task: { name: 'Text Embeddings' } },
+      ] }), { status: 200, headers: { 'content-type': 'application/json' } })) as any;
+      const found = await discoverCloudflareModels(key);
+      expect(found.map(m => m.id)).toEqual(['@cf/test/bare-string', '@cf/test/lower']);
+    });
+
+    it('P2-3: a second concurrent pass returns null until the first finishes', async () => {
+      addKey('siliconflow');
+      let release!: (res: Response) => void;
+      const gate = new Promise<Response>(resolve => { release = resolve; });
+      globalThis.fetch = vi.fn(() => gate) as any;
+      const first = runBuiltinModelDiscoveryExclusive(getDb(), 'siliconflow', { explicit: true });
+      expect(first).not.toBeNull();
+      expect(runBuiltinModelDiscoveryExclusive(getDb(), 'siliconflow', { explicit: true })).toBeNull();
+      release(new Response(JSON.stringify({ object: 'list', data: [{ id: 'x-model' }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } }));
+      await expect(first!).resolves.toMatchObject({ added: 1 });
+      const again = runBuiltinModelDiscoveryExclusive(getDb(), 'siliconflow', { explicit: true });
+      expect(again).not.toBeNull();
+      await again!;
     });
   });
 

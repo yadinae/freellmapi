@@ -1,4 +1,5 @@
 import { OpenAICompatProvider } from '../providers/openai-compat.js';
+import type { QuotaObservationContext } from './provider-quota.js';
 import { isAbortLikeError } from '../lib/error-classify.js';
 import type { ChatCompletionResponse, ChatMessage, ChatToolDefinition } from '@freellmapi/shared/types.js';
 
@@ -307,11 +308,20 @@ const KIND_ID_MARKERS: ReadonlyArray<readonly [DiscoveredModelKind, RegExp]> = [
   // Text-to-speech families.
   ['audio', /^tts$/],
   ['audio', /^cosyvoice\d*$/],
-  // Video generation: Wan2.2's own tokens (`wan2`, `t2v`, `i2v`) plus ids that
-  // simply say video (HunyuanVideo, LTX-Video, ...).
+  // Video generation families only (Phase 6 review P2-2): Wan2.2's own tokens
+  // (`wan2`, `t2v`, `i2v`) plus named generation families (HunyuanVideo,
+  // LTX-Video, CogVideo, Sora, Kling, ...). A bare `video` token used to
+  // count, but video-UNDERSTANDING chat models carry it too (VideoLLaMA3,
+  // InternVideo2-Chat) and were wrongly excluded as media — a wrong "video"
+  // verdict hides a working chat model, which is worse than a missed
+  // generation model (chat is the default; it 404s once and retires).
   ['video', /^wan\d*$/],
   ['video', /^[ti]2v$/],
-  ['video', /video/],
+  ['video', /^hunyuanvideo$/],
+  ['video', /^cogvideo\w*$/],
+  ['video', /^videogen\w*$/],
+  ['video', /^video[-_]?gen\w*$/],
+  ['video', /^(sora|kling|pika|veo|mochi|vidu|hailuo|ltx|runway)$/],
   // Image generation: diffusion/SD/FLUX/DALL-E/Kolors families. `sd` only as a
   // whole token with optional xl/digits (sd3, sdxl, sd35) so `sdk` stays out.
   ['image', /^diffusion$/],
@@ -357,29 +367,58 @@ export function classifyModelId(id: string): DiscoveredModelKind | undefined {
 // Router/aggregator/decision endpoints (Phase 6): ids that route, aggregate
 // or decide rather than answer as an ordinary chat model — `openrouter/auto`,
 // `kilo-auto/*`, `*/fusion`, `*/pareto-*`, `*/switchyard`, `*/jev-router`,
-// `*/flint-*` (Recursive's routing model), `*/decider`, `*/toolcall`.
-// Matched per token like KIND_ID_MARKERS, so `auto-gpt` would read as a
-// router too — no such chat model exists in the catalogs we discover from,
-// and a wrong "router" verdict only keeps the model out of the automatic
-// pass (the dashboard Fetch flow still lists it), never out of reach.
-const ROUTER_ID_MARKERS: ReadonlyArray<RegExp> = [
+// `*/flint-*` (Recursive's routing model), `*/decider`, `*/toolcall`,
+// `openrouter/free` (the Free Models Router: it picks a random free model
+// per request), `*/decision-*` (NVIDIA's decision models answer with
+// probabilities, not text).
+//
+// Matching is positional, not bare-substring (Phase 6 review P1-1/P1-2/P2-1):
+// a router token can also be an ordinary word in a chat model's name
+// (`some-org/auto-chat` is a chat model, `openrouter/auto` is a router):
+//  - `decider`/`decision` match in ANY position: a model whose name carries
+//    either is a judge/decision endpoint, never a chat model;
+//  - `openrouter/free` is an exact id: `:free`-suffixed models are real chat
+//    models, only the bare `openrouter/free` id is the router;
+//  - the other tokens (`auto`, `router`, `fusion`, `pareto`, `switchyard`,
+//    `flint*`, `toolcall`) match only as the FIRST or LAST token of the model
+//    part, or anywhere in the OWNER part (`kilo-auto/*`), and never when a
+//    `chat` token is present (`acme/fusion-7b-chat` stays chat).
+// A wrong "router" verdict only keeps the model out of the automatic pass
+// (the dashboard Fetch flow still lists it), never out of reach; a wrong
+// "chat" verdict registers a router into the chain, so the edge cases err
+// toward router (`auto-gpt` still reads as one — no such chat model exists
+// in the catalogs we discover from).
+const ROUTER_EXACT_IDS: ReadonlySet<string> = new Set(['openrouter/free']);
+const ROUTER_ANY_TOKENS: ReadonlyArray<RegExp> = [/^decider$/, /^decision$/];
+const ROUTER_EDGE_TOKENS: ReadonlyArray<RegExp> = [
   /^auto$/,
   /^router$/,
   /^fusion$/,
   /^pareto$/,
   /^switchyard$/,
-  /^decider$/,
   /^flint\d*$/,
   /^toolcall$/,
 ];
 
 /** True when the id names a router/aggregator/decision endpoint rather than
- *  an ordinary chat model. See the comment on ROUTER_ID_MARKERS. */
+ *  an ordinary chat model. See the comment on ROUTER_EXACT_IDS. */
 export function isRouterModelId(id: string): boolean {
-  for (const token of id.toLowerCase().split(/[^a-z0-9]+/)) {
-    if (ROUTER_ID_MARKERS.some(pattern => pattern.test(token))) return true;
-  }
-  return false;
+  const lower = id.toLowerCase();
+  if (ROUTER_EXACT_IDS.has(lower)) return true;
+  const slash = lower.indexOf('/');
+  const owner = slash === -1 ? '' : lower.slice(0, slash);
+  const model = slash === -1 ? lower : lower.slice(slash + 1);
+  const ownerTokens = owner ? owner.split(/[^a-z0-9]+/).filter(Boolean) : [];
+  const modelTokens = model.split(/[^a-z0-9]+/).filter(Boolean);
+  // The owner is a router family (`kilo-auto/*`): every model under it routes.
+  if (ownerTokens.some(t => ROUTER_EDGE_TOKENS.some(p => p.test(t)))) return true;
+  // A judge/decision token anywhere in the model name: never a chat model.
+  if (modelTokens.some(t => ROUTER_ANY_TOKENS.some(p => p.test(t)))) return true;
+  // A `chat` token is a chat model naming itself, not a router.
+  if (modelTokens.includes('chat')) return false;
+  if (modelTokens.length === 0) return false;
+  const edge = [modelTokens[0]!, modelTokens[modelTokens.length - 1]!];
+  return edge.some(t => ROUTER_EDGE_TOKENS.some(p => p.test(t)));
 }
 
 function kindFromMetadata(record: Record<string, unknown>): DiscoveredModelKind | undefined {
@@ -540,6 +579,17 @@ export async function discoverEndpointModels(baseUrl: string, apiKey: string): P
   return discoverProviderModels(provider, apiKey, baseUrl);
 }
 
+export interface DiscoverProviderModelsOptions {
+  /** Quota context for the /models fetch, so rate-limit observations are
+   *  attributed to the key that fetched them instead of landing under key 0. */
+  quotaContext?: QuotaObservationContext;
+  /** False skips recording quota observations from the /models response.
+   *  A dry-run preview must not steer routing: the fetch still happens
+   *  (the preview needs the live list), but its rate-limit headers must
+   *  not upsert provider_quota_state (Phase 6 review P1-3). Default true. */
+  recordQuotaObservations?: boolean;
+}
+
 /**
  * The shared half of discovery: GET `${provider}/models` through the adapter
  * and parse whatever envelope comes back. Built-in OpenAI-compatible platforms
@@ -551,10 +601,13 @@ export async function discoverProviderModels(
   provider: OpenAICompatProvider,
   apiKey: string,
   label: string,
+  options: DiscoverProviderModelsOptions = {},
 ): Promise<DiscoveredModel[]> {
   let res: Response;
   try {
-    res = await provider.fetchModelCatalog(apiKey);
+    res = await provider.fetchModelCatalog(apiKey, options.quotaContext, {
+      recordQuotaObservations: options.recordQuotaObservations,
+    });
   } catch (err) {
     const reason = isAbortLikeError(err) ? 'timed out' : ((err as Error)?.message ?? 'unknown error');
     throw new ModelDiscoveryError(502, `Could not reach ${label}/models: ${reason}`);

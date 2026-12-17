@@ -814,7 +814,7 @@ export class OpenAICompatProvider extends BaseProvider {
    * health.ts catches them and marks status='error' WITHOUT incrementing the
    * consecutive-failure counter — only confirmed 401/403 disables a key.
    */
-  protected fetchCatalogEndpoint(url: string, apiKey: string, quotaContext?: QuotaObservationContext): Promise<Response> {
+  protected fetchCatalogEndpoint(url: string, apiKey: string, quotaContext?: QuotaObservationContext, options?: { recordQuotaObservations?: boolean }): Promise<Response> {
     // 30s (not 10s): some upstreams return a large /v1/models catalog that
     // takes >10s from high-latency regions (e.g. NVIDIA NIM measured ~11.2s
     // from India). A 10s cap aborted those calls and health.ts marked a
@@ -830,13 +830,18 @@ export class OpenAICompatProvider extends BaseProvider {
       // 'request' bounds: a catalog body that hangs mid-transfer must not
       // stall the health cycle past the deadline.
     }, 30000, { timeoutBounds: 'request' }).then(res => {
-      recordQuotaObservationsFromResponse(res, {
-        platform: this.platform,
-        keyId: quotaContext?.keyId,
-        providerAccountId: quotaContext?.providerAccountId,
-        quotaPoolKey: quotaContext?.quotaPoolKey,
-        endpoint: 'models',
-      });
+      // A dry-run preview fetches the live list but must not steer routing:
+      // recordQuotaObservations: false skips the provider_quota_state upsert
+      // (Phase 6 review P1-3). Every other caller keeps the default.
+      if (options?.recordQuotaObservations !== false) {
+        recordQuotaObservationsFromResponse(res, {
+          platform: this.platform,
+          keyId: quotaContext?.keyId,
+          providerAccountId: quotaContext?.providerAccountId,
+          quotaPoolKey: quotaContext?.quotaPoolKey,
+          endpoint: 'models',
+        });
+      }
       return res;
     });
   }
@@ -844,13 +849,13 @@ export class OpenAICompatProvider extends BaseProvider {
   /** The raw `${baseUrl}/models` response, body unread. Used by custom-endpoint
    *  model discovery (#488); unlike validateKey it always hits /models, never a
    *  provider-specific validateUrl, because the caller wants the catalog. */
-  fetchModelCatalog(apiKey: string, quotaContext?: QuotaObservationContext): Promise<Response> {
+  fetchModelCatalog(apiKey: string, quotaContext?: QuotaObservationContext, options?: { recordQuotaObservations?: boolean }): Promise<Response> {
     // Anthropic pages its catalog; ask for one page that holds all of it.
     // modelsUrl itself stays bare, since callers strip `/models` off it.
     const url = isAnthropicEndpoint(this.baseUrl)
       ? `${this.modelsUrl}?limit=${ANTHROPIC_MODELS_PAGE_LIMIT}`
       : this.modelsUrl;
-    return this.fetchCatalogEndpoint(url, apiKey, quotaContext);
+    return this.fetchCatalogEndpoint(url, apiKey, quotaContext, options);
   }
 
   async validateKey(apiKey: string, quotaContext?: QuotaObservationContext): Promise<KeyValidationResult> {

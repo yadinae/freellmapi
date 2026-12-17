@@ -506,6 +506,10 @@ export const DISCOVERED_MODEL_SOURCE = 'discovered';
  *    never will list most of them, and retiring them would wipe the
  *    supplement out on the next 12-hourly sync. Removing a platform from
  *    this list re-arms retirement on the next sync.
+ *  - the exemption is bounded by staleness, not immortal (Phase 6 review
+ *    P1-4): the discovery pass deletes supplement rows the upstream has
+ *    not listed for 14 days (models.last_seen_at), so directory churn
+ *    (Kilo) cannot accumulate dead rows in the chain forever.
  * Puter is deliberately absent: no key on this install, and its ids live
  * only in a static pinned map — nothing to discover from.
  */
