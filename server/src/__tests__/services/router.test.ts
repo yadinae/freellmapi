@@ -182,9 +182,18 @@ describe('Router', () => {
     expect(routeRequest(106000).modelDbId).not.toBe(groq.id);
     expect(routeRequest(106000).modelDbId).toBe(google.id);
 
-    // When nothing fits WITH the margin anywhere, the raw advertised window is
-    // still honored — one attempt rather than an empty pool.
+    // When nothing fits WITH the margin anywhere, priority mode now skips
+    // the margin-violating model outright (Phase 7) instead of serving it
+    // as a last resort — the chain order is authoritative and a skip is a
+    // skip. Balanced mode keeps the old defer-to-the-back behavior: the raw
+    // advertised window is still honored there, one attempt rather than an
+    // empty pool.
     db.prepare("DELETE FROM api_keys WHERE platform = 'google'").run();
+    expect(() => routeRequest(106000)).toThrow(/All models exhausted/);
+    setRoutingStrategy('balanced');
+    // Only the priority-1 row may route here: the platform key would
+    // otherwise let the bandit pick a different, margin-fitting groq row.
+    db.prepare('UPDATE models SET enabled = 0 WHERE platform = ? AND id != ?').run('groq', groq.id);
     expect(routeRequest(106000).modelDbId).toBe(groq.id);
   });
 

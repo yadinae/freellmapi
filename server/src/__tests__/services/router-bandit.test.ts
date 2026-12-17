@@ -537,11 +537,16 @@ describe('tool-rejecting models are deferred for tool requests (#1230)', () => {
     expect(route(false)).toBe('first');
   });
 
-  it('still routes to a benched model when it is the only one left', () => {
+  it('exhausts instead of serving a benched model when it is the only one left (Phase 7)', () => {
     seed();
     benchForTools(toolCapabilityKey('google', 'first', ''));
     benchForTools(toolCapabilityKey('groq', 'second', ''));
-    // Everything is deferred, so the original order is what remains.
+    // Priority mode skips benched models outright — there is no "deferred
+    // but served" fallback left when every row is benched.
+    expect(() => route(true)).toThrow(/All models exhausted/);
+    // Balanced mode keeps the old defer-to-the-back behavior: everything is
+    // deferred, so the original order is what remains.
+    setRoutingStrategy('balanced');
     expect(route(true)).toBe('first');
   });
 
