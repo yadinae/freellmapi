@@ -693,6 +693,11 @@ modelsRouter.get('/', (_req: Request, res: Response) => {
     tpdLimit: m.tpd_limit,
     monthlyTokenBudget: m.monthly_token_budget,
     contextWindow: m.context_window,
+    // Phase 3: where the stored window came from (documented /
+    // error-exact / error-approx, null = pre-provenance). The SELECT
+    // is m.* but the mapping cherry-picks fields, so this must be
+    // listed explicitly — it does not appear "automatically".
+    contextWindowSource: m.context_window_source ?? null,
     enabled: m.enabled === 1,
     supportsVision: m.supports_vision === 1,
     supportsTools: m.supports_tools === 1,

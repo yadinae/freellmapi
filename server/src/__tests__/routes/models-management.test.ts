@@ -122,6 +122,26 @@ describe('Model management API', () => {
     expect(item.fallbackEnabled).toBe(false);
   });
 
+  it('exposes the context-window source on the dashboard list (Phase 3)', async () => {
+    // A row stamped by the source backfill reports 'documented'; a row
+    // with no provenance reports null. (The list mapping cherry-picks
+    // fields, so the source only appears if it is listed explicitly.)
+    const db = getDb();
+    db.prepare(`INSERT INTO models (platform, model_id, display_name, intelligence_rank, speed_rank, size_label, context_window, context_window_source, enabled)
+      VALUES ('nvidia', 'phase3-source-listed', 'Phase 3 listed', 50, 50, 'Large', 1048576, 'documented', 1)`).run();
+    db.prepare(`INSERT INTO models (platform, model_id, display_name, intelligence_rank, speed_rank, size_label, context_window, enabled)
+      VALUES ('nvidia', 'phase3-source-unlisted', 'Phase 3 unlisted', 50, 50, 'Large', 131072, 1)`).run();
+
+    const listed = await request(app, 'GET', '/api/models');
+    expect(listed.status).toBe(200);
+    const stamped = listed.body.find((m: any) => m.modelId === 'phase3-source-listed');
+    expect(stamped.contextWindow).toBe(1048576);
+    expect(stamped.contextWindowSource).toBe('documented');
+    const unstamped = listed.body.find((m: any) => m.modelId === 'phase3-source-unlisted');
+    expect(unstamped.contextWindow).toBe(131072);
+    expect(unstamped.contextWindowSource).toBe(null);
+  });
+
   it('clears a local override once the field returns to its pre-override value (#1178)', async () => {
     const db = getDb();
     // A fresh catalog-managed row: supports_vision defaults to 0, so that is
