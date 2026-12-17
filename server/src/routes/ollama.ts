@@ -167,16 +167,21 @@ ollamaRouter.post('/api/show', (req, res) => {
     res.status(404).json({ error: `model '${id}' not found` });
     return;
   }
+  // Named model: own catalog window, falling back to the unified auto
+  // number when unknown — the same resolveAutoContextWindow() GET
+  // /v1/models publishes (Phase 5, P2-2: the old terminal `?? 128000`
+  // disagreed with Gemini's named-model fallback).
+  const unifiedAutoWindow = resolveAutoContextWindow(autoContextWindow);
   res.json({
     license: '',
     modified_at: CATALOG_MODIFIED_AT,
     modelfile: `FROM ${model.id}`,
-    parameters: `num_ctx ${model.contextWindow ?? 128000}`,
+    parameters: `num_ctx ${model.contextWindow ?? unifiedAutoWindow}`,
     template: '{{ .Prompt }}',
     details: ollamaModel(model).details,
     model_info: {
       'general.architecture': model.ownedBy,
-      'general.context_length': model.contextWindow ?? 128000,
+      'general.context_length': model.contextWindow ?? unifiedAutoWindow,
     },
     capabilities: model.supportsTools
       ? ['completion', 'tools']

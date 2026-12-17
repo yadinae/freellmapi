@@ -209,15 +209,15 @@ export const AUTO_CONTEXT_WINDOW_FALLBACK = 128_000;
  * median, otherwise the floor, otherwise the 128k fallback — never null,
  * never 0, so agents stop falling back to a ~16k default.
  *
- * Deliberate deviation from OpenLLM: OpenLLM takes its median over the
- * floor-passing routable pool, while this median is over available models
- * regardless of the floor (buildModelListing() does not filter by it).
- * With the floor unset (the default) the two agree exactly; with a floor
- * set the max(median, floor) lift still guarantees the published number
- * is never below the floor, it just may sit at the floor rather than
- * above the median of the passing pool. The /v1/models `auto` entry keeps
- * its nullable median for availability gating (fusion's `available` still
- * reads it) — only the reported number is unified.
+ * Deliberate deviation from OpenLLM: OpenLLM's median is likewise taken
+ * over the available models regardless of the floor — the difference is
+ * only in this resolver: FreeLLMAPI additionally lifts with
+ * max(median, floor) and falls back to 128k when nothing is known, so
+ * the published number is never null and never below the floor.
+ * With the floor unset (the default) the two agree exactly. The
+ * /v1/models `auto` entry keeps its nullable median for availability
+ * gating (fusion's `available` still reads it) — only the reported
+ * number is unified.
  */
 export function resolveAutoContextWindow(median: number | null): number {
   const floor = minContextWindowFloor();

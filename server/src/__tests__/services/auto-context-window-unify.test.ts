@@ -242,4 +242,46 @@ describe('auto window: four surfaces agree', () => {
     expect(unknown.status).toBe(200);
     expect(unknown.body.inputTokenLimit).toBe(104_857);
   });
+
+  it('Gemini named unknown-window models lift to the floor when one is set (P2-5 guard)', async () => {
+    seedModel('small', 131_072);
+    seedModel('big', 262_144);
+    seedModel('mystery', null);
+    seedKey();
+    setSetting(MIN_CONTEXT_WINDOW_SETTING, '512k');
+    const headers = { 'x-goog-api-key': getUnifiedApiKey() };
+    const unknown = await request(app, 'GET', '/v1beta/models/mystery', undefined, headers);
+    expect(unknown.status).toBe(200);
+    expect(unknown.body.inputTokenLimit).toBe(524_288);
+    const known = await request(app, 'GET', '/v1beta/models/small', undefined, headers);
+    expect(known.status).toBe(200);
+    expect(known.body.inputTokenLimit).toBe(104_857);
+  });
+
+  it('Ollama named unknown-window models fall back to the unified auto number (P2-2 guard)', async () => {
+    seedModel('small', 131_072);
+    seedModel('big', 262_144);
+    seedModel('mystery', null);
+    seedKey();
+    const unknown = await request(app, 'POST', '/api/show', { model: 'mystery' });
+    expect(unknown.status).toBe(200);
+    expect(unknown.body.model_info['general.context_length']).toBe(104_857);
+    expect(unknown.body.parameters).toBe('num_ctx 104857');
+    const known = await request(app, 'POST', '/api/show', { model: 'small' });
+    expect(known.status).toBe(200);
+    expect(known.body.model_info['general.context_length']).toBe(104_857);
+  });
+
+  it('MCP list_models auto stays null when no window is known (deliberate, P2-5 guard)', async () => {
+    seedModel('mystery', null);
+    seedKey();
+    setSetting('enable_mcp', '1'); // MCP is opt-in since #925
+    const res = await request(app, 'POST', '/mcp', {
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'list_models', arguments: { available_only: false } },
+    }, { Authorization: `Bearer ${getUnifiedApiKey()}` });
+    expect(res.status).toBe(200);
+    const toolOut = JSON.parse(res.body.result.content[0].text);
+    expect(toolOut.auto.context_window).toBeNull();
+  });
 });
