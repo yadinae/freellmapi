@@ -18,7 +18,7 @@ export interface QuotaObservationContext {
   modelId?: string | null;
   quotaPoolKey?: string | null;
   endpoint?: string | null;
-  origin?: 'health' | 'proxy' | 'responses' | 'manual' | 'probe';
+  origin?: 'health' | 'proxy' | 'responses' | 'manual' | 'probe' | 'bench';
 }
 
 export interface QuotaObservationInput {

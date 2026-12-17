@@ -69,7 +69,7 @@ describe('Quality bench API', () => {
   it('GET returns the empty shape before any run', async () => {
     const res = await request(app, 'GET', '/api/quality-bench');
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ runs: [], latest: null, allFailStreak: [] });
+    expect(res.body).toEqual({ runs: [], latest: null, latestRunId: null, allFailStreak: [] });
   });
 
   it('POST with no body defaults to dryRun and writes nothing', async () => {

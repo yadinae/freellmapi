@@ -181,6 +181,7 @@ interface QualityBenchResponse {
     total: number
     results: Array<{ task: string; passed: boolean; latencyMs: number | null; error?: string }>
   }> | null
+  latestRunId: number | null
   allFailStreak: Array<{ platform: string; modelId: string; runs: number }>
 }
 
@@ -1333,19 +1334,33 @@ export default function AnalyticsPage() {
               ) : (
                 <div className="space-y-4">
                   {/* Header and table must agree: both read the latest
-                      DONE run. runs[0] can be a killed 'running' run
-                      (0/30 passed) while the table shows the previous done
-                      run — showing that number would be misleading. */}
+                      DONE run (latestRunId), never runs[0] — runs[0] can
+                      be a killed 'running' run (0/30 passed) while the
+                      table shows an older done run. When the done run is
+                      outside the fetched window, show its id only. */}
                   {(() => {
-                    const latestDone = qualityBench.runs.find((r) => r.status === 'done')
-                    const headerRun = latestDone ?? qualityBench.runs[0]
+                    if (qualityBench.latestRunId == null) {
+                      const newest = qualityBench.runs[0]
+                      return (
+                        <p className="text-sm text-muted-foreground">
+                          {t('qualityBench.latestRun')} #{newest.id} ·{' '}
+                          {formatSqliteUtcToLocalTime(newest.startedAt)} · {newest.status}
+                        </p>
+                      )
+                    }
+                    const headerRun = qualityBench.runs.find((r) => r.id === qualityBench.latestRunId)
+                    if (headerRun == null) {
+                      return (
+                        <p className="text-sm text-muted-foreground">
+                          {t('qualityBench.latestRun')} #{qualityBench.latestRunId}
+                        </p>
+                      )
+                    }
                     return (
                       <p className="text-sm text-muted-foreground">
                         {t('qualityBench.latestRun')} #{headerRun.id} ·{' '}
                         {formatSqliteUtcToLocalTime(headerRun.startedAt)} ·{' '}
-                        {latestDone != null
-                          ? `${headerRun.passCount}/${headerRun.modelCount * headerRun.taskCount} ${t('qualityBench.passed')}`
-                          : headerRun.status}
+                        {`${headerRun.passCount}/${headerRun.modelCount * headerRun.taskCount} ${t('qualityBench.passed')}`}
                       </p>
                     )
                   })()}

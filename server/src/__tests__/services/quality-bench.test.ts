@@ -343,6 +343,29 @@ describe('selectQualityBenchModels + run + read', () => {
     resetQualityBenchState();
   });
 
+  it('dryRun and real run do not block each other (P2-3)', async () => {
+    resetQualityBenchState();
+    const db = getDb();
+    let calls = 0;
+    const slow: BenchCallFn = async () => {
+      calls++;
+      await new Promise((r) => setTimeout(r, 30));
+      return { ok: true, latencyMs: 1, text: '1234.56' };
+    };
+    const before = (db.prepare('SELECT COUNT(*) AS c FROM quality_bench_runs').get() as { c: number }).c;
+    // Real run starts first; the dry run must join nothing and return
+    // immediately with runId null, while the real run still writes 1 row.
+    const realP = runGuardedBench(false, slow);
+    const dry = await runGuardedBench(true, slow);
+    expect(dry.runId).toBeNull();
+    const real = await realP;
+    expect(real.runId).toBeGreaterThan(0);
+    expect(calls).toBe(9);
+    const after = (db.prepare('SELECT COUNT(*) AS c FROM quality_bench_runs').get() as { c: number }).c;
+    expect(after - before).toBe(1);
+    resetQualityBenchState();
+  });
+
   it('readQualityBench trusts the latest DONE run when a newer run is still running', () => {
     const db = getDb();
     const doneBefore = readQualityBench();
@@ -354,6 +377,9 @@ describe('selectQualityBenchModels + run + read', () => {
     const read = readQualityBench();
     expect(read.runs[0].status).toBe('running');
     expect(read.latest).toEqual(doneBefore.latest);
+    // Header id must follow the table's run, not runs[0] (P2-2).
+    expect(read.latestRunId).toBe(doneBefore.latestRunId);
+    expect(read.latestRunId).toBe(read.runs.find((r) => r.status === 'done')!.id);
     // requests now come from the results rows, not a hardcoded 0.
     expect(read.latest!.find((m) => m.modelId === 'model-a')!.requests).toBe(8);
     expect(read.latest!.find((m) => m.modelId === 'model-b')!.requests).toBe(6);

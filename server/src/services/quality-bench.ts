@@ -31,10 +31,12 @@
 //     exception, same as model-probe traffic: adapters record quota
 //     observations from provider responses (rate-limit headers) into
 //     provider_quota_observations, and a header observation at confidence
-//     1 can enter the router's headroom. Bench traffic is ≤30 calls/week
-//     and only a rate-limit response writes a header observation, so the
-//     effect is negligible — but the claim is "no requests/attempts rows,
-//     no cooldowns, no fallback, no reliability-pool writes", not "zero
+//     1 can enter the router's headroom. Any response carrying
+//     rate-limit headers writes such an observation — including an
+//     ordinary successful call — so bench traffic can enter headroom on
+//     successful calls too, bounded at ≤30 calls/week; the effect is
+//     negligible, but the claim is "no requests/attempts rows, no
+//     cooldowns, no fallback, no reliability-pool writes", not "zero
 //     observable side effects". (The `origin: 'bench'` quota context is
 //     currently unconsumed by the quota service, exactly like
 //     model-probe's `origin: 'probe'`; threading it through the record
@@ -360,7 +362,7 @@ async function defaultCallModel(
             quotaPoolKey: inferQuotaPoolKey(model.platform as never, null),
             endpoint: 'chat',
             origin: 'bench',
-          } as never,
+          },
         ),
       ),
     );
@@ -539,6 +541,11 @@ export interface QualityBenchReadResult {
     status: string;
   }>;
   latest: QualityBenchModelResult[] | null;
+  /** The run id `latest` came from (null when no DONE run exists).
+   * The header must display this run, not runs[0]: when the newest
+   * runs are all non-done, runs[0] is a running/error run while the
+   * table shows an older done run. */
+  latestRunId: number | null;
   /** Models that failed every task in the latest DONE run AND the done
    * run before it — the "2 weeks in a row" flag, reported for review,
    * never auto-applied. */
@@ -566,14 +573,14 @@ export function readQualityBench(opts: { runs?: number } = {}): QualityBenchRead
     passCount: Number(r.pass_count),
     status: String(r.status),
   }));
-  if (runs.length === 0) return { runs: [], latest: null, allFailStreak: [] };
+  if (runs.length === 0) return { runs: [], latest: null, latestRunId: null, allFailStreak: [] };
   // Latest DONE run only; 'running'/'error' runs never stand in.
   // Queried separately from the run list: when the latest `limit` runs
   // are all non-done, an older done run still supplies `latest`.
   const doneRows = db.prepare(
     "SELECT id FROM quality_bench_runs WHERE status = 'done' ORDER BY id DESC LIMIT 2",
   ).all() as Array<{ id: number }>;
-  if (doneRows.length === 0) return { runs, latest: null, allFailStreak: [] };
+  if (doneRows.length === 0) return { runs, latest: null, latestRunId: null, allFailStreak: [] };
   const latestId = doneRows[0].id;
   const detailRows = db.prepare(
     'SELECT platform, model_id, task, passed, latency_ms, error, requests FROM quality_bench_results WHERE run_id = ? ORDER BY platform, model_id, task',
@@ -621,21 +628,33 @@ export function readQualityBench(opts: { runs?: number } = {}): QualityBenchRead
       }
     }
   }
-  return { runs, latest, allFailStreak };
+  return { runs, latest, latestRunId: latestId, allFailStreak };
 }
 
 // ── Scheduling ───────────────────────────────────────────────────────────────
 
 // Overlap guard, same shape as model-probe's runGuardedPass: a second
 // trigger while a run is in flight joins the in-flight run instead of
-// duplicating ~30 upstream calls.
+// duplicating ~30 upstream calls. Split by dryRun: a dry run only
+// selects models (no calls, no writes), so it must not block — or be
+// mistaken for — a real run. Without the split, a tick firing during a
+// dryRun POST would join the dry run and log a bogus "weekly run #null
+// done", and a real POST during a dry run would 409 for no reason.
 let runInFlight: Promise<QualityBenchRunResult> | null = null;
+let dryRunInFlight: Promise<QualityBenchRunResult> | null = null;
 
 function runGuardedBench(
   dryRun = false,
   callModel?: BenchCallFn,
   resolveProviderFn?: typeof resolveProvider,
 ): Promise<QualityBenchRunResult> {
+  if (dryRun) {
+    if (dryRunInFlight) return dryRunInFlight;
+    dryRunInFlight = runQualityBench({ dryRun, callModel, resolveProvider: resolveProviderFn }).finally(() => {
+      dryRunInFlight = null;
+    });
+    return dryRunInFlight;
+  }
   if (runInFlight) return runInFlight;
   runInFlight = runQualityBench({ dryRun, callModel, resolveProvider: resolveProviderFn }).finally(() => {
     runInFlight = null;
@@ -644,13 +663,15 @@ function runGuardedBench(
 }
 
 /** Exported so the manual trigger route shares the scheduler's guard:
- * a POST while any run is in flight joins that run (409 fast-path in
+ * a POST while a real run is in flight joins that run (409 fast-path in
  * the route answers first). Without this the route's
  * isQualityBenchRunning() check would be a race — two parallel POSTs
  * would both see "not running" and both start a run. */
 export { runGuardedBench };
 
-/** True when a bench run is currently in flight (manual trigger guard). */
+/** True when a real (non-dryRun) bench run is currently in flight
+ * (manual trigger guard). A dry run in flight does not block a real
+ * trigger: it makes no calls and writes nothing. */
 export function isQualityBenchRunning(): boolean {
   return runInFlight !== null;
 }
@@ -692,4 +713,5 @@ export function stopQualityBench(): void {
 /** Test seam: drop the in-flight guard state. */
 export function resetQualityBenchState(): void {
   runInFlight = null;
+  dryRunInFlight = null;
 }

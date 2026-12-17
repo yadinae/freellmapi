@@ -39,7 +39,7 @@ beforeEach(() => {
     if (url.startsWith('/api/analytics/requests')) return { rows: [], total: 0 }
     if (url.startsWith('/api/analytics/error-distribution')) return { byStatus: [], byPlatform: [] }
     if (url.startsWith('/api/analytics/search')) return { totals: { searches: 0 } }
-    if (url.startsWith('/api/quality-bench')) return { runs: [], latest: null, allFailStreak: [] }
+    if (url.startsWith('/api/quality-bench')) return { runs: [], latest: null, latestRunId: null, allFailStreak: [] }
     return []
   })
 })
