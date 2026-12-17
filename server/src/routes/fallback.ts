@@ -269,6 +269,26 @@ function orderProfileRows(rows: any[]): any[] {
   ];
 }
 
+/**
+ * Strict ?profile= parsing, shared by the read, the PUT and the sort: only
+ * an all-digit id is accepted — parseInt would silently read "7abc" as 7
+ * and act on profile 7. Returns the pinned id, null when the parameter is
+ * absent, or an error string when it is present but malformed or unknown.
+ */
+function resolvePinnedProfile(
+  db: ReturnType<typeof getDb>,
+  raw: unknown,
+): { profileId: number } | { error: string } | null {
+  if (raw === undefined) return null;
+  const text = String(raw);
+  if (!/^\d+$/.test(text)) return { error: `no such profile: ${text}` };
+  const id = Number.parseInt(text, 10);
+  if (id <= 0 || !db.prepare('SELECT 1 FROM profiles WHERE id = ?').get(id)) {
+    return { error: `no such profile: ${text}` };
+  }
+  return { profileId: id };
+}
+
 // Get fallback chain (with dynamic penalties)
 fallbackRouter.get('/', (req: Request, res: Response) => {
   const db = getDb();
@@ -278,16 +298,12 @@ fallbackRouter.get('/', (req: Request, res: Response) => {
   // active id changes between the client's two fetches; that race is how chain
   // B's rows ended up rendered (and nearly saved) under chain A's name.
   let activeProfileId = getActiveProfileId(db);
-  const requestedRaw = req.query.profile;
-  if (requestedRaw !== undefined) {
-    const requested = Number.parseInt(String(requestedRaw), 10);
-    if (!Number.isInteger(requested) || requested <= 0
-      || !db.prepare('SELECT 1 FROM profiles WHERE id = ?').get(requested)) {
-      res.status(404).json({ error: { message: `no such profile: ${String(requestedRaw)}` } });
-      return;
-    }
-    activeProfileId = requested;
+  const pinned = resolvePinnedProfile(db, req.query.profile);
+  if (pinned && 'error' in pinned) {
+    res.status(404).json({ error: { message: pinned.error } });
+    return;
   }
+  if (pinned) activeProfileId = pinned.profileId;
   // `fallback_config` is the chain only for an install that has no profiles at
   // all. Once one is active it is authoritative even when it is empty — falling
   // through to the global table there is what made two different empty chains
@@ -551,6 +567,10 @@ fallbackRouter.put('/', (req: Request, res: Response) => {
     res.status(400).json({ error: { message: parsed.error.issues.map(e => e.message).join(', ') } });
     return;
   }
+  // Collapse duplicate modelDbIds (last wins, like the entryById map below):
+  // a stale double-send would otherwise write the same row twice and leave
+  // a priority hole behind it.
+  const entries = [...new Map(parsed.data.map(e => [e.modelDbId, e])).values()];
 
   const db = getDb();
   let activeProfileId = getActiveProfileId(db);
@@ -558,16 +578,12 @@ fallbackRouter.put('/', (req: Request, res: Response) => {
   // the Models page saves a switch the moment it is clicked (#2024), and a
   // write still queued when another chain is activated must land in the chain
   // the click was made on, not "whichever is active by now".
-  const requestedRaw = req.query.profile;
-  if (requestedRaw !== undefined) {
-    const requested = Number.parseInt(String(requestedRaw), 10);
-    if (!Number.isInteger(requested) || requested <= 0
-      || !db.prepare('SELECT 1 FROM profiles WHERE id = ?').get(requested)) {
-      res.status(404).json({ error: { message: `no such profile: ${String(requestedRaw)}` } });
-      return;
-    }
-    activeProfileId = requested;
+  const pinned = resolvePinnedProfile(db, req.query.profile);
+  if (pinned && 'error' in pinned) {
+    res.status(404).json({ error: { message: pinned.error } });
+    return;
   }
+  if (pinned) activeProfileId = pinned.profileId;
 
   // Writing to the active chain UPSERTS: the row may not be in the chain yet,
   // which is the normal state of every model in a hand-built one. The old
@@ -590,8 +606,8 @@ fallbackRouter.put('/', (req: Request, res: Response) => {
   // `enabled-first` tidy restores full-chain order.
   const view = loadChainView(db, activeProfileId);
   const viewById = new Map(view.map(r => [r.modelDbId, r]));
-  const entryById = new Map(parsed.data.map(e => [e.modelDbId, e]));
-  const submittedIds = new Set(parsed.data.map(e => e.modelDbId));
+  const entryById = new Map(entries.map(e => [e.modelDbId, e]));
+  const submittedIds = new Set(entries.map(e => e.modelDbId));
   const known = knownModelIds(db);
   // Stored chain rows the view never shows (catalog-disabled models): they
   // keep their stored priorities, so renumbering only the view would collide
@@ -630,7 +646,11 @@ fallbackRouter.put('/', (req: Request, res: Response) => {
   // the base order. With nothing toggled the displayed list is already in
   // base order, so the merge reproduces the submitted order exactly; with a
   // toggle, displayed rows take the partitioned order in their slots and
-  // keyless rows stay put. planTogglePartition returns null when the order
+  // keyless rows stay put. Deliberate divergence from OpenLLM: the
+  // reference PUT appends all keyless rows after the partitioned displayed
+  // rows on every toggle save ([...partitionedDisplayed, ...tail]); here a
+  // toggle never moves a row it did not touch. A later upstream sync must
+  // not "fix" this back. planTogglePartition returns null when the order
   // already matches — that is still a partition outcome, not a verbatim save.
   const partitioned = toggled.size > 0
     ? planTogglePartition(
@@ -654,10 +674,16 @@ fallbackRouter.put('/', (req: Request, res: Response) => {
     };
   });
   // Hidden rows follow the view, in stored order; a submitted flag rides
-  // along. Submitted rows never in the view nor stored (profile mode only —
-  // the global UPDATE no-ops for those, as the baseline did) go last the
-  // same way, at the submitted flag but a fresh priority, never a stale
-  // submitted one that could collide with the renumbered view.
+  // along. Their relative stored order survives a PUT (a tidy arranges
+  // hidden rows enabled-first and the append keeps that order), but their
+  // absolute position does not: every PUT parks all hidden rows after the
+  // view, so a tidy placement of a hidden row is not stable across saves.
+  // It only becomes visible if the model returns to the catalog, and the
+  // next tidy restores it. Submitted rows never in the view nor stored
+  // (profile mode only — the global UPDATE no-ops for those, as the
+  // baseline did) go last the same way, at the submitted flag but a fresh
+  // priority, never a stale submitted one that could collide with the
+  // renumbered view.
   for (const [i, r] of hidden.entries()) {
     const e = entryById.get(r.modelDbId);
     finalRows.push({
@@ -669,7 +695,7 @@ fallbackRouter.put('/', (req: Request, res: Response) => {
     });
   }
   if (activeProfileId != null) {
-    const fresh = parsed.data.filter(e =>
+    const fresh = entries.filter(e =>
       !viewById.has(e.modelDbId) && !hiddenById.has(e.modelDbId) && known.has(e.modelDbId));
     for (const [i, e] of fresh.entries()) {
       finalRows.push({
@@ -709,6 +735,14 @@ fallbackRouter.post('/sort/:preset', (req: Request, res: Response) => {
   const db = getDb();
   let models: { id: number }[] = [];
   const activeProfileId = getActiveProfileId(db);
+  // ?profile= pins every preset to one chain, like the PUT (#1047): an
+  // explicit pin must never silently sort the active chain instead.
+  const pinned = resolvePinnedProfile(db, req.query.profile);
+  if (pinned && 'error' in pinned) {
+    res.status(404).json({ error: { message: pinned.error } });
+    return;
+  }
+  const targetProfileId = pinned ? pinned.profileId : activeProfileId;
 
   // `enabled-first` (OpenLLM PR #317, ported 2026-12-17) is the one-time
   // tidy: stable-partition the rows already in the chain — enabled rows
@@ -720,17 +754,6 @@ fallbackRouter.post('/sort/:preset', (req: Request, res: Response) => {
   // chain could be activated — the tidy must land on the chain the user
   // was looking at, not "whichever is active by now" (#1047 pattern).
   if (preset === 'enabled-first') {
-    let targetProfileId = activeProfileId;
-    const requestedRaw = req.query.profile;
-    if (requestedRaw !== undefined) {
-      const requested = Number.parseInt(String(requestedRaw), 10);
-      if (!Number.isInteger(requested) || requested <= 0
-        || !db.prepare('SELECT 1 FROM profiles WHERE id = ?').get(requested)) {
-        res.status(404).json({ error: { message: `no such profile: ${String(requestedRaw)}` } });
-        return;
-      }
-      targetProfileId = requested;
-    }
     const chainRows = (targetProfileId != null
       ? db.prepare('SELECT model_db_id, priority, enabled FROM profile_models WHERE profile_id = ? ORDER BY priority ASC, model_db_id ASC').all(targetProfileId)
       : db.prepare('SELECT model_db_id, priority, enabled FROM fallback_config ORDER BY priority ASC, model_db_id ASC').all()) as { model_db_id: number; priority: number; enabled: number }[];
@@ -774,7 +797,7 @@ fallbackRouter.post('/sort/:preset', (req: Request, res: Response) => {
   // chain has not named yet gets its row written here too — switched OFF, the
   // state it was displayed in. Sorting must never enable anything; a row
   // already in the chain keeps whatever flag it had.
-  const reorder = activeProfileId != null
+  const reorder = targetProfileId != null
     ? (() => {
         const upsert = db.prepare(`
           INSERT INTO profile_models (profile_id, model_db_id, priority, enabled)
@@ -782,7 +805,7 @@ fallbackRouter.post('/sort/:preset', (req: Request, res: Response) => {
           ON CONFLICT(profile_id, model_db_id) DO UPDATE SET priority = excluded.priority
         `);
         return db.transaction(() => {
-          for (let i = 0; i < models.length; i++) upsert.run(activeProfileId, models[i].id, i + 1);
+          for (let i = 0; i < models.length; i++) upsert.run(targetProfileId, models[i].id, i + 1);
         });
       })()
     : (() => {

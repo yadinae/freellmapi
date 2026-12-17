@@ -392,6 +392,40 @@ describe('FallbackPage tidy enabled-first button (#317)', () => {
     confirmSpy.mockRestore()
   })
 
+  it('posts without ?profile= when no profile is active (global mode)', async () => {
+    let serverEntries: FallbackEntry[] = [
+      makeEntry({ modelDbId: 101, modelId: 'gemini-3.8-flash', displayName: 'Gemini 3.8 Flash', priority: 1, enabled: false }),
+      makeEntry({ modelDbId: 102, modelId: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', priority: 2, enabled: true }),
+    ]
+    const sortCalls: string[] = []
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/profiles/active') return { activeProfileId: null }
+      if (url === '/api/fallback' && (!init || !init.method || init.method === 'GET')) {
+        return serverEntries.map(e => ({ ...e }))
+      }
+      if (url === '/api/fallback/sort/enabled-first' && init?.method === 'POST') {
+        sortCalls.push(url)
+        serverEntries = [...serverEntries.filter(e => e.enabled), ...serverEntries.filter(e => !e.enabled)]
+        return { success: true, preset: 'enabled-first' }
+      }
+      if (url === '/api/fallback/routing') return { strategy: 'balanced', scores: [] }
+      if (url === '/api/fallback/token-usage') return { totalBudget: 0, totalUsed: 0, models: [] }
+      if (url === '/api/fallback/rate-limit-usage') return { rows: [] }
+      return {}
+    })
+
+    await mountPage()
+    act(() => { findButton('Enabled first').click() })
+    await flush()
+    await vi.waitFor(() => {
+      expect(sortCalls).toEqual(['/api/fallback/sort/enabled-first'])
+    })
+    expect(serverEntries.map(e => e.modelDbId)).toEqual([102, 101])
+    confirmSpy.mockRestore()
+  })
+
   it('disables the button while the tidy is pending', async () => {
     const serverEntries: FallbackEntry[] = [
       makeEntry({ modelDbId: 101, modelId: 'gemini-3.8-flash', displayName: 'Gemini 3.8 Flash', priority: 1, enabled: false }),

@@ -353,23 +353,55 @@ describe('fallback partition via PUT /api/fallback', () => {
   });
 
   it('enabling a keyless row flips its flag but keeps its slot', async () => {
+    // x sits mid-chain on purpose: the old displayed-first-then-tail write
+    // would have thrown it to the end on any toggle save.
     seedChain([
       { key: 'a', priority: 1, enabled: true },
-      { key: 'b', priority: 2, enabled: false },
-      { key: 'x', priority: 3, enabled: false, platform: 'zznokey' },
+      { key: 'x', priority: 2, enabled: false, platform: 'zznokey' },
+      { key: 'b', priority: 3, enabled: false },
     ]);
     // The partition invariant covers displayed (keyed) rows; a keyless row
     // keeps its dragged slot even when its own flag flips — the one-time
     // `enabled-first` tidy restores full-chain order.
     const { status } = await request('PUT', '/api/fallback', [
-      { modelDbId: ids.x, priority: 3, enabled: true },
+      { modelDbId: ids.x, priority: 2, enabled: true },
     ]);
     expect(status).toBe(200);
     expect(chainOrder().map(r => [r.modelDbId, r.priority, r.enabled])).toEqual([
       [ids.a, 1, 1],
-      [ids.b, 2, 0],
-      [ids.x, 3, 1],
+      [ids.x, 2, 1],
+      [ids.b, 3, 0],
     ]);
+  });
+
+  it('a duplicate modelDbId in one save collapses instead of leaving a priority hole', async () => {
+    seedChain([
+      { key: 'a', priority: 1, enabled: true },
+      { key: 'b', priority: 2, enabled: true },
+    ]);
+    const { status } = await request('PUT', '/api/fallback', [
+      { modelDbId: ids.a, priority: 1, enabled: false },
+      { modelDbId: ids.a, priority: 1, enabled: false },
+    ]);
+    expect(status).toBe(200);
+    const rows = chainOrder();
+    expect(rows.map(r => [r.modelDbId, r.priority, r.enabled])).toEqual([
+      [ids.b, 1, 1],
+      [ids.a, 2, 0],
+    ]);
+    assertNoDuplicatePriorities(rows);
+  });
+
+  it('a malformed ?profile= 404s instead of silently resolving', async () => {
+    seedChain([{ key: 'a', priority: 1, enabled: true }]);
+    // "7abc" used to parseInt its way to profile 7.
+    const put = await request('PUT', '/api/fallback?profile=7abc', [
+      { modelDbId: ids.a, priority: 1, enabled: false },
+    ]);
+    expect(put.status).toBe(404);
+    expect(chainOrder().find(r => r.modelDbId === ids.a)?.enabled).toBe(1);
+    const sort = await request('POST', '/api/fallback/sort/enabled-first?profile=7abc');
+    expect(sort.status).toBe(404);
   });
 
   it('enabling a rest row pulls it into the chain at the last enabled slot (profile mode)', async () => {
