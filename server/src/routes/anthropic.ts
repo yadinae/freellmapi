@@ -9,7 +9,7 @@ import type {
   ChatToolChoice,
   ChatContentBlock,
 } from '@freellmapi/shared/types.js';
-import { routeRequest, resolveModelGroupCandidates, resolveRoutingChain, resolveStickyPreference, routingReserveTokens, failureAttributionFor, type RouteResult, type ResolvedChain, type ChainRow } from '../services/router.js';
+import { routeRequest, resolveModelGroupCandidates, resolveRoutingChain, resolveStickyPreference, resolveRequestStrategy, routingReserveTokens, failureAttributionFor, type RouteResult, type ResolvedChain, type ChainRow } from '../services/router.js';
 import { getDb, getSetting } from '../db/index.js';
 import { resolveAuth, prependSystemPrompt, invalidApiKeyMessage, type ResolvedAuth } from '../lib/system-prompt.js';
 import { maybeInjectSystemDate } from '../lib/system-date.js';
@@ -857,15 +857,21 @@ export async function handleMessages(req: Request, res: Response): Promise<void>
   }
 
   let preferredModel = resolved.preferredModelDbId;
+  // Phase 7: in priority (manual) mode the sticky-session preference is
+  // ignored — every turn starts from the chain head, like OpenLLM manual.
+  // The explicit pin in resolved.preferredModelDbId is unaffected; only the
+  // sticky reads below are guarded. Sticky WRITES on success stay: the entry
+  // is the conversation's memory, and other strategies still read it.
+  const isPriorityRouting = resolveRequestStrategy(resolvedChain?.chain, resolvedChain?.strategyOverride) === 'priority';
   if (groupChain) {
     // The strict chain already fixes the model; the only preference left is
     // which member served this session last. Passing a non-member would make
     // routeRequest splice an off-group model into the chain and break the pin.
-    const sticky = getStickyModel(sessionMessages, sessionId, stickyScope);
+    const sticky = isPriorityRouting ? undefined : getStickyModel(sessionMessages, sessionId, stickyScope);
     preferredModel = (sticky != null && groupChain.some(r => r.model_db_id === sticky)) ? sticky : undefined;
   }
   if (preferredModel == null && !groupChain) {
-    preferredModel = resolveStickyPreference(getStickyModel(sessionMessages, sessionId, strategyKey), resolvedChain?.chain);
+    preferredModel = isPriorityRouting ? undefined : resolveStickyPreference(getStickyModel(sessionMessages, sessionId, strategyKey), resolvedChain?.chain);
   }
 
   // Thin adapter over the shared fallback loop (lib/fallback-loop.ts): the

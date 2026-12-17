@@ -143,6 +143,11 @@ describe('Model unification (group the same model across providers)', () => {
   });
 
   it('a group-pinned non-streaming session sticks to the last successful provider next turn (#341 sticky-key)', async () => {
+    // Phase 7: sticky preference is honored only outside priority mode — in
+    // priority mode the stored chain order is authoritative and turn 2 would
+    // follow the flipped priority instead. This test keeps verifying the
+    // #341 sticky-key fix, so it runs under balanced.
+    setRoutingStrategy('balanced');
     const db = getDb();
     const realFetch = global.fetch;
     const sess = { ...authHeaders(), 'x-session-id': 'sticky-test-1' };
@@ -159,26 +164,26 @@ describe('Model unification (group the same model across providers)', () => {
       return realFetch(url, init);
     });
 
-    // Turn 1: make Cerebras priority 1 so it wins outright (no failover), recording
-    // it as the sticky provider for this pinned-model session.
-    setPriority(cerebrasId.id, 1);
-    setPriority(groqId.id, 2);
+    // Turn 1: whichever member the (balanced) bandit draw picks serves the
+    // opener and becomes the sticky provider for this pinned-model session.
     const turn1 = await request(app, 'POST', '/v1/chat/completions', {
       model: 'test-unify-model', messages: [{ role: 'user', content: 'first' }],
     }, sess);
     expect(turn1.status).toBe(200);
-    expect(turn1.headers.get('x-routed-via')).toContain('cerebras');
+    const stuck = turn1.headers.get('x-routed-via')!.includes('groq') ? 'groq' : 'cerebras';
+    const stuckId = stuck === 'groq' ? groqId : cerebrasId;
+    const otherId = stuck === 'groq' ? cerebrasId : groqId;
 
-    // Flip priority so plain routing would now prefer Groq — sticky must override.
-    setPriority(groqId.id, 1);
-    setPriority(cerebrasId.id, 2);
+    // Flip priority so plain routing would now prefer the other member — only
+    // the sticky entry from turn 1 can keep the session put. This passes only
+    // when turn 1 wrote the sticky model under the pinned-id key
+    // (stickyStrategyKey); the non-streaming bug wrote it under the (undefined)
+    // global strategyKey, so this read missed and the other member won.
+    setPriority(otherId.id, 1);
+    setPriority(stuckId.id, 2);
 
     // Turn 2: same session, now a multi-turn conversation (getStickyModel only
-    // engages once the session has an assistant turn). Pure priority would pick
-    // Groq, but the sticky entry from turn 1 keeps it on Cerebras. This passes
-    // only when turn 1 wrote the sticky model under the pinned-id key
-    // (stickyStrategyKey); the non-streaming bug wrote it under the (undefined)
-    // global strategyKey, so this read missed and Groq won.
+    // engages once the session has an assistant turn).
     const turn2 = await request(app, 'POST', '/v1/chat/completions', {
       model: 'test-unify-model',
       messages: [
@@ -188,12 +193,55 @@ describe('Model unification (group the same model across providers)', () => {
       ],
     }, sess);
     expect(turn2.status).toBe(200);
-    expect(turn2.headers.get('x-routed-via')).toContain('cerebras');
+    expect(turn2.headers.get('x-routed-via')).toContain(stuck);
+  });
+
+  it('in priority mode a session does NOT stick: turn 2 follows the chain head (Phase 7)', async () => {
+    // Mirror of the #341 test above, but under this file's default priority
+    // strategy: the sticky entry from turn 1 is written (conversation memory)
+    // yet ignored — the manual walk follows the stored chain order, so after
+    // the priority flip turn 2 goes to Groq, the new head.
+    const db = getDb();
+    const realFetch = global.fetch;
+    const sess = { ...authHeaders(), 'x-session-id': 'sticky-test-priority' };
+    const groqId = db.prepare("SELECT id FROM models WHERE model_id = 'tum-groq'").get() as { id: number };
+    const cerebrasId = db.prepare("SELECT id FROM models WHERE model_id = 'tum-cerebras'").get() as { id: number };
+    const setPriority = (modelDbId: number, p: number) =>
+      db.prepare('UPDATE fallback_config SET priority = ? WHERE model_db_id = ?').run(p, modelDbId);
+    vi.spyOn(global, 'fetch').mockImplementation(async (url: any, init?: any) => {
+      const u = String(url);
+      if (u.includes('api.groq.com')) return completion('tum-groq', 'from groq');
+      if (u.includes('api.cerebras.ai')) return completion('tum-cerebras', 'from cerebras');
+      return realFetch(url, init);
+    });
+
+    setPriority(cerebrasId.id, 1);
+    setPriority(groqId.id, 2);
+    const turn1 = await request(app, 'POST', '/v1/chat/completions', {
+      model: 'test-unify-model', messages: [{ role: 'user', content: 'first' }],
+    }, sess);
+    expect(turn1.status).toBe(200);
+    expect(turn1.headers.get('x-routed-via')).toContain('cerebras');
+
+    setPriority(groqId.id, 1);
+    setPriority(cerebrasId.id, 2);
+    const turn2 = await request(app, 'POST', '/v1/chat/completions', {
+      model: 'test-unify-model',
+      messages: [
+        { role: 'user', content: 'first' },
+        { role: 'assistant', content: 'from cerebras' },
+        { role: 'user', content: 'second' },
+      ],
+    }, sess);
+    expect(turn2.status).toBe(200);
+    expect(turn2.headers.get('x-routed-via')).toContain('groq');
   });
 
   it.each([undefined, 'compression-session-header'])(
     'keeps the sticky group member when compression ages the first user turn (header %s)',
     async (sessionId) => {
+      // Phase 7: sticky is honored only outside priority mode (see #341 test).
+      setRoutingStrategy('balanced');
       setCompressionConfig({ mode: 'aggressive' });
       const db = getDb();
       const groq = db.prepare("SELECT id FROM models WHERE model_id = 'tum-groq'").get() as { id: number };
@@ -212,16 +260,17 @@ describe('Model unification (group the same model across providers)', () => {
       });
       const headers = { ...authHeaders(), ...(sessionId ? { 'x-session-id': sessionId } : {}) };
       const first = `I need help with ${sessionId ?? 'headerless'} session routing.\n${'Extra background about the work. '.repeat(80)}`;
-      setPriority(cerebras.id, 1);
-      setPriority(groq.id, 2);
       const start = await request(app, 'POST', '/v1/chat/completions', {
         model: 'test-unify-model', messages: [{ role: 'user', content: first }],
       }, headers);
       expect(start.status).toBe(200);
-      expect(start.headers.get('x-routed-via')).toContain('cerebras');
-
-      setPriority(groq.id, 1);
-      setPriority(cerebras.id, 2);
+      // Whichever member the (balanced) bandit draw picks serves the opener
+      // and becomes the sticky one; now make the other member preferred so
+      // only stickiness can keep the session put.
+      const stuck = start.headers.get('x-routed-via')!.includes('groq') ? groq : cerebras;
+      const other = stuck === groq ? cerebras : groq;
+      setPriority(other.id, 1);
+      setPriority(stuck.id, 2);
       const conversation = [{ role: 'user', content: first }];
       for (let i = 0; i < 8; i += 1) {
         conversation.push({ role: 'assistant', content: 'answer' }, { role: 'user', content: 'continue' });
@@ -231,7 +280,7 @@ describe('Model unification (group the same model across providers)', () => {
       }, headers);
       expect(next.status).toBe(200);
       expect(upstreamBodies.at(-1).messages[0].content).toContain('[compressed older turn]');
-      expect(next.headers.get('x-routed-via')).toContain('cerebras');
+      expect(next.headers.get('x-routed-via')).toContain(stuck === groq ? 'groq' : 'cerebras');
     },
   );
 
@@ -239,6 +288,8 @@ describe('Model unification (group the same model across providers)', () => {
     ['/v1/messages', (model: string, msgs: { role: string; content: string }[]) => ({ model, max_tokens: 64, messages: msgs })],
     ['/v1/responses', (model: string, msgs: { role: string; content: string }[]) => ({ model, input: msgs })],
   ] as const)('keeps the sticky group member on %s when compression ages the first user turn', async (path, body) => {
+    // Phase 7: sticky is honored only outside priority mode (see #341 test).
+    setRoutingStrategy('balanced');
     setCompressionConfig({ mode: 'aggressive' });
     const db = getDb();
     const groq = db.prepare("SELECT id FROM models WHERE model_id = 'tum-groq'").get() as { id: number };
@@ -405,7 +456,9 @@ describe('Model unification (group the same model across providers)', () => {
 
     expect(status).toBe(429);
     expect(body.choices).toBeUndefined(); // no answer from any model
-  });
+    // Phase 7: a priority 429 retries the same hop once after a 3s pause, so
+    // an all-down group takes ~2 x 3s longer to exhaust than before.
+  }, 15000);
 
   it('pinning "platform:model_id" hard-pins that provider — no cross-provider failover (#580)', async () => {
     const orig = global.fetch;

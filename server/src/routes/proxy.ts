@@ -4,7 +4,7 @@ import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import type { ChatMessage, ChatToolCall, TokenUsage } from '@freellmapi/shared/types.js';
-import { type RouteResult, type ResolvedChain, type ChainRow, routeRequest, resolveRoutingChain, resolveModelGroupCandidates, resolveStickyPreference, hasEnabledToolsModel, routingReserveTokens, failureAttributionFor } from '../services/router.js';
+import { type RouteResult, type ResolvedChain, type ChainRow, routeRequest, resolveRoutingChain, resolveModelGroupCandidates, resolveStickyPreference, resolveRequestStrategy, hasEnabledToolsModel, routingReserveTokens, failureAttributionFor } from '../services/router.js';
 import { secondsUntilNextMonth, nextMonthResetAt } from '../services/key-budget.js';
 import { runEmbeddings, EmbeddingsError, clientEmbeddingInputType } from '../services/embeddings.js';
 import { runRerank, RerankError, rerankRetryAfterSec } from '../services/rerank.js';
@@ -2640,6 +2640,13 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
   // buckets by the canonical id the client sent, so the group prefers its last
   // successful provider without leaking stickiness across groups.
   let stickyStrategyKey: string | undefined = strategyKey;
+  // Phase 7: in priority (manual) mode the sticky-session preference is
+  // ignored — every turn starts from the chain head, like OpenLLM manual.
+  // Only the sticky assignments below are guarded; an explicit client pin
+  // (a named model id) still pins. The resolution matches routeRequest
+  // exactly (group/tier chains carry no preset, so they resolve to the
+  // global setting — the same answer routeRequest gets for them).
+  const isPriorityRouting = resolveRequestStrategy(resolvedChain?.chain, resolvedChain?.strategyOverride) === 'priority';
   // Set when the client's model id pins routing strictly to one model's
   // providers (unified group). Lets an exhaustion say why failover never
   // reached a different model (#2080).
@@ -2650,10 +2657,10 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
     // empty tier falls through to plain auto, as on /v1/messages.
     groupChain = aliasTierChain;
     stickyStrategyKey = `tier:${aliasTierChain[0]!.model_db_id}`;
-    const sticky = getStickyModel(sessionMessages, sessionIdHeader, stickyStrategyKey);
+    const sticky = isPriorityRouting ? undefined : getStickyModel(sessionMessages, sessionIdHeader, stickyStrategyKey);
     preferredModel = (sticky != null && groupChain.some(r => r.model_db_id === sticky)) ? sticky : undefined;
   } else if (isAutoModel(requestedModel)) {
-    preferredModel = resolveStickyPreference(getStickyModel(sessionMessages, sessionIdHeader, strategyKey), resolvedChain?.chain);
+    preferredModel = isPriorityRouting ? undefined : resolveStickyPreference(getStickyModel(sessionMessages, sessionIdHeader, strategyKey), resolvedChain?.chain);
   } else if (requestedModel) {
     const db = getDb();
     // Unify ON: a requested id (canonical slug OR any provider's model_id) maps
@@ -2693,7 +2700,7 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
       }
       stickyStrategyKey = requestedModel;
       strictPinnedModel = requestedModel;
-      const sticky = getStickyModel(sessionMessages, sessionIdHeader, stickyStrategyKey);
+      const sticky = isPriorityRouting ? undefined : getStickyModel(sessionMessages, sessionIdHeader, stickyStrategyKey);
       // Only prefer the sticky member if it's actually IN this group — passing a
       // non-member as preferredModelDbId would make routeRequest inject an
       // off-group model and break strict pinning.
@@ -2718,7 +2725,7 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
       }
     }
   } else {
-    preferredModel = resolveStickyPreference(getStickyModel(sessionMessages, sessionIdHeader, strategyKey), resolvedChain?.chain);
+    preferredModel = isPriorityRouting ? undefined : resolveStickyPreference(getStickyModel(sessionMessages, sessionIdHeader, strategyKey), resolvedChain?.chain);
   }
 
   // For analytics: the model id the client pinned, null when auto-routed

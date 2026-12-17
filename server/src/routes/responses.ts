@@ -9,7 +9,7 @@ import type {
   ChatToolChoice,
   Platform,
 } from '@freellmapi/shared/types.js';
-import { routeRequest, hasEnabledToolsModel, resolveStickyPreference, routingReserveTokens, resolveModelGroupCandidates, resolveRoutingChain, failureAttributionFor, type RouteResult, type ResolvedChain, type ChainRow } from '../services/router.js';
+import { routeRequest, hasEnabledToolsModel, resolveStickyPreference, resolveRequestStrategy, routingReserveTokens, resolveModelGroupCandidates, resolveRoutingChain, failureAttributionFor, type RouteResult, type ResolvedChain, type ChainRow } from '../services/router.js';
 import { getDb } from '../db/index.js';
 import { retiredUpstreamSwitchedOffSql } from '../services/model-state.js';
 import { getActiveProfileId } from '../services/profile-models.js';
@@ -865,12 +865,19 @@ export async function handleResponses(req: Request, res: Response): Promise<void
   // Sticky scope for a named auto:<profile> (or auto:smart) chain. Plain `auto`
   // stays on the unscoped key so existing session affinity is unchanged.
   let stickyStrategyKey: string | undefined;
+  // Phase 7: in priority (manual) mode the sticky-session preference is
+  // ignored — every turn starts from the chain head, like OpenLLM manual.
+  // Only the sticky reads below are guarded; an explicit client pin still
+  // pins. Sticky writes on success stay (see anthropic.ts). Each site
+  // resolves the strategy from the chain in scope (resolvedChain is only
+  // assigned inside the auto branch below, so there is no single spot for
+  // one shared check).
 
   if (aliasTierChain.length > 0) {
     // Strict over the tier's pool; an empty tier falls through to plain auto.
     groupChain = aliasTierChain;
     stickyStrategyKey = `tier:${aliasTierChain[0]!.model_db_id}`;
-    const sticky = getStickyModel(sessionMessages, sessionIdHeader, stickyStrategyKey);
+    const sticky = resolveRequestStrategy(groupChain, resolvedChain?.strategyOverride) === 'priority' ? undefined : getStickyModel(sessionMessages, sessionIdHeader, stickyStrategyKey);
     preferredModel = (sticky != null && groupChain.some(r => r.model_db_id === sticky)) ? sticky : undefined;
   } else if (isAutoModel(routedModel)) {
     try {
@@ -885,7 +892,7 @@ export async function handleResponses(req: Request, res: Response): Promise<void
       throw err;
     }
     stickyStrategyKey = resolvedChain.strategyKey === 'auto' ? undefined : resolvedChain.strategyKey;
-    preferredModel = resolveStickyPreference(
+    preferredModel = resolveRequestStrategy(resolvedChain.chain, resolvedChain.strategyOverride) === 'priority' ? undefined : resolveStickyPreference(
       getStickyModel(sessionMessages, sessionIdHeader, stickyStrategyKey),
       resolvedChain.chain,
     );
@@ -914,7 +921,7 @@ export async function handleResponses(req: Request, res: Response): Promise<void
       // Read and write the group's sticky member under the same key; the
       // success path saves under stickyStrategyKey, as on /v1/chat/completions.
       stickyStrategyKey = routedModel;
-      const sticky = getStickyModel(sessionMessages, sessionIdHeader, stickyStrategyKey);
+      const sticky = resolveRequestStrategy(groupChain, resolvedChain?.strategyOverride) === 'priority' ? undefined : getStickyModel(sessionMessages, sessionIdHeader, stickyStrategyKey);
       preferredModel = (sticky != null && groupChain.some(r => r.model_db_id === sticky)) ? sticky : undefined;
     } else {
       const enabled = db.prepare('SELECT id FROM models WHERE model_id = ? AND enabled = 1').get(routedModel) as { id: number } | undefined;

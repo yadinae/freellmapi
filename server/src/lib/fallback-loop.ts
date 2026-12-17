@@ -568,6 +568,15 @@ function consumeSkipBenchExemption(route: RouteResult, err: any): boolean {
  * Callers add the just-failed key to skipKeys via this function (do not pre-add).
  */
 export function recordRetryableFailure(route: RouteResult, err: any, state: FallbackState, now: number = Date.now()): boolean {
+  // Phase 7: in priority (manual) mode a 429 rules out the WHOLE model row
+  // for the rest of the request — no sibling-key retry. OpenLLM manual skips
+  // the entire row on cooldown; the key-only skip below would walk the
+  // model's other keys, which is the wrong order for a manual chain. Placed
+  // first: it must hold even on the early-return paths below (405, provider
+  // rejection, context-too-large), which a 429 can also reach.
+  if (route.strategy === 'priority' && isRateLimitSignal(err)) {
+    state.skipModels.add(route.modelDbId);
+  }
   // `skipModelForRequest: true` = the failure is MODEL behavior, not key
   // state (ignored response_format, JSON truncated at max_tokens): a sibling
   // key would reproduce it exactly, so rule out the whole model for this
@@ -845,6 +854,11 @@ function triggerKeyRevalidation(platform: string, keyId: number): void {
  */
 export function recordAuthFailure(route: RouteResult, state: FallbackState): void {
   state.skipKeys.add(`${route.platform}:${route.modelId}:${route.keyId}`);
+  // Phase 7: in priority mode a dead key takes the whole row with it — a 401
+  // is the key's verdict, but manual order means the next ROW, not a sibling
+  // key. The immediate revalidation below still runs, so the key recovers
+  // for future requests.
+  if (route.strategy === 'priority') state.skipModels.add(route.modelDbId);
   setCooldown(route.platform, route.modelId, route.keyId, AUTH_FAILURE_COOLDOWN_MS);
   triggerKeyRevalidation(route.platform, route.keyId);
 }
@@ -1723,6 +1737,24 @@ export interface FallbackHooks {
  * request translation, stream framing, error-body shape, context handoff, group
  * routing — lives in the hooks.
  */
+// ── Phase 7: priority (manual) same-hop retry ───────────────────────────────
+// OpenLLM's manual mode retries a transient failure on the SAME hop once,
+// sequentially, before moving to the next row. Only priority routes, only
+// transient classes (429 / 5xx / timeout / empty completion), once per hop.
+// A `skipBench` failure (a reasoning model that spent its budget on hidden
+// reasoning) is model behavior, not a transient failure — retrying the same
+// model would truncate identically, so it is excluded.
+const MANUAL_RETRY_TRANSIENT_CLASSES = new Set(['rate_limited', 'upstream_error', 'timeout', 'empty_completion']);
+const MANUAL_RETRY_PAUSE_MS = 3000;
+const MANUAL_RETRY_MAX_PAUSE_MS = 10_000;
+
+function manualRetryPauseMs(err: any): number {
+  const stated = typeof err?.retryAfterMs === 'number' && Number.isFinite(err.retryAfterMs) ? err.retryAfterMs : undefined;
+  return Math.min(stated ?? MANUAL_RETRY_PAUSE_MS, MANUAL_RETRY_MAX_PAUSE_MS);
+}
+
+const manualRetrySleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+
 export async function runFallbackLoop(hooks: FallbackHooks): Promise<void> {
   // Durable per-attempt trace (P2 #15): every dispatched attempt — including
   // the successful final one — is recorded with timing and outcome, then
@@ -1899,7 +1931,14 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     // short REDACTED summary of it rides along — the outcome class alone loses
     // the provider's actual words, which is exactly what the dashboard's
     // drill-down needs to answer "why did this hop fail".
+    // `dispatchStartedAt` is the clock a trace record brackets: normally the
+    // attempt's start, but a Phase 7 same-hop retry re-dispatches the same
+    // route later in the iteration, so it moves to the retry's start — the
+    // trail then shows two consecutive records on the same model_id ~3s
+    // apart. `attemptStartedAt` never moves: the hedge-bench math below
+    // measures the whole hop, not the retry.
     const attemptStartedAt = Date.now();
+    let dispatchStartedAt = attemptStartedAt;
     const traceAttempt = (outcome: AttemptOutcome, err?: any): void => {
       trace.records.push({
         ordinal: trace.records.length,
@@ -1908,8 +1947,8 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
         keyOrdinal: keyOrdinal(route),
         keyLabel: route.keyLabel ?? null,
         outcome,
-        startOffsetMs: attemptStartedAt - startedAt,
-        durationMs: Date.now() - attemptStartedAt,
+        startOffsetMs: dispatchStartedAt - startedAt,
+        durationMs: Date.now() - dispatchStartedAt,
         errorSummary: err != null ? summarizeAttemptError(err?.message) : null,
       });
     };
@@ -1991,7 +2030,7 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
       },
       activity: settleSilentCap,
     } : undefined;
-    let outcome: DispatchOutcome;
+    let outcome: DispatchOutcome | undefined;
     try {
       // #590 (per-key proxy): if THIS key carries its own proxy URL, route the
       // attempt through it (withKeyProxy → proxyFetch reads the ALS store);
@@ -2087,43 +2126,116 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
         continue;
       }
       if (isRetryableError(err)) {
-        const exempt = recordRetryableFailure(route, err, hooks.state);
-        // An in-band provider error that arrives only after the attempt has
-        // silently consumed most of the operator's whole budget (#1218 Gap 3:
-        // nvidia ran 140.7s before surfacing "Service temporarily overloaded",
-        // leaving scraps for the next hop) behaved like a stall for its entire
-        // window — the hedge-abort bench would have fired had the abort landed
-        // first. Give the late error the same treatment the hedge abort gets:
-        // bench the route so the ladder's next hop keeps a usable budget,
-        // instead of re-stalling on this route every request. Errors that
-        // arrive EARLY (the common Groq tool_use_failed shape) stay unbenced —
-        // a fast verdict costs the ladder nothing.
-        const errStr = err?.message ?? '';
-        if (
-          budgetMs > 0
-          && typeof errStr === 'string' && errStr.includes('in-band provider error')
-          && Date.now() - attemptStartedAt >= budgetMs * HEDGE_BENCH_MIN_SILENT_FRACTION
-        ) {
-          setCooldown(route.platform, route.modelId, route.keyId, TRUNCATION_BENCH_MS, 'heuristic');
-          console.warn(`[FallbackLoop] ${route.platform}/${route.modelId}: in-band provider error after ${((Date.now() - attemptStartedAt) / 1000).toFixed(1)}s silent — benching the route ${Math.round(TRUNCATION_BENCH_MS / 1000)}s (#1218 Gap 3)`);
-        }
+        // Phase 7: priority (manual) mode retries the same hop once, in
+        // place, on a transient failure — OpenLLM's armManualRetry. The
+        // retry reuses the just-failed route directly: recordRetryableFailure
+        // has not run yet, so no skip state excludes it, and the route's
+        // lease is still held (the finally below releases it only when this
+        // iteration ends). Bounded three ways: once per hop, only while the
+        // wall budget still fits the pause, and only while total dispatches
+        // stay within the attempt cap. The first failure is recorded on the
+        // trail before the retry, so the trail shows two consecutive records
+        // on the same model_id ~3s apart. A retry that throws is handled by
+        // the normal path below with the new error — except a client abort
+        // (clean return, never booked as a failure) and a hedge abort (the
+        // wall budget expired mid-retry: timedOut exhaustion, as usual).
+        // `failure` is the error the normal path books: the first error,
+        // or the retry's error when the retry ran and failed.
         const errorClass = classifyAttemptError(err);
-        attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass });
-        traceAttempt(errorClass, err);
-        lastError = err;
-        // A still-exempt skipBench failure (format ignored, hidden-reasoning
-        // truncation under the streak limit) is model behavior, not provider
-        // health — recordRetryableFailure skipped the cooldown/penalty for it,
-        // and it must not count toward the "pool looks unhealthy" breaker
-        // either: three prose answers to a json_schema request say nothing
-        // about whether candidate four is up. Once the empty-completion streak
-        // lifts the exemption (#751), the failure counts everywhere.
-        if (!exempt && stopIfBreakerTripped()) return;
-        continue;
+        let failure = err;
+        let retried = false;
+        if (
+          route.strategy === 'priority'
+          && MANUAL_RETRY_TRANSIENT_CLASSES.has(errorClass)
+          && err?.skipBench !== true
+          && attempts.length + 2 <= maxRetries
+          && (baseBudgetMs <= 0 || Date.now() - startedAt + manualRetryPauseMs(err) < baseBudgetMs)
+          && !hooks.clientGone?.()
+        ) {
+          const pauseMs = manualRetryPauseMs(err);
+          attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass });
+          traceAttempt(errorClass, err);
+          lastError = err;
+          await manualRetrySleep(pauseMs);
+          if (hooks.clientGone?.()) {
+            console.log(`[FallbackLoop] client disconnected during the manual-retry pause on ${route.platform}/${route.modelId} — stopping without a retry`);
+            return;
+          }
+          dispatchStartedAt = Date.now();
+          try {
+            outcome = await withModelEgress(route.egress, () => withKeyProxy(route.proxyUrl, () => runWithUpstreamWatch(upstreamWatch, () => hooks.dispatch(route, attempt, { disarmHedge }))));
+            retried = true;
+          } catch (retryErr: any) {
+            if (isClientAbortError(retryErr)) {
+              const elapsedMs = Date.now() - startedAt;
+              console.log(`[FallbackLoop] client disconnected mid-attempt on ${route.platform}/${route.modelId} — upstream canceled, stopping without benching`);
+              logRequest(route.platform, route.modelId, route.keyId, 'canceled', 0, 0, elapsedMs,
+                `client disconnected after ${(elapsedMs / 1000).toFixed(1)}s; upstream request canceled`);
+              traceAttempt('client_abort');
+              return;
+            }
+            if (isHedgeAbortError(retryErr)) {
+              if (silentCapFired) {
+                failure = Object.assign(
+                  new Error(`upstream stalled: no bytes from ${route.platform}/${route.modelId} within ${attemptSilentMs}ms of the stream opening (attempt silent-window timeout)`),
+                  { status: 504 },
+                );
+              } else {
+                console.log(`[FallbackLoop] retry time budget expired mid-attempt on ${route.platform}/${route.modelId} — rendering timedOut exhaustion without benching`);
+                onExhausted(
+                  exhaustedRetryError(lastError, maxRetries, { attempts, timedOut: true, budgetMs }),
+                  { attempts, timedOut: true },
+                );
+                traceAttempt('timeout', retryErr);
+                return;
+              }
+            } else {
+              failure = retryErr;
+            }
+          }
+        }
+        if (!retried) {
+          const exempt = recordRetryableFailure(route, failure, hooks.state);
+          // An in-band provider error that arrives only after the attempt has
+          // silently consumed most of the operator's whole budget (#1218 Gap 3:
+          // nvidia ran 140.7s before surfacing "Service temporarily overloaded",
+          // leaving scraps for the next hop) behaved like a stall for its entire
+          // window — the hedge-abort bench would have fired had the abort landed
+          // first. Give the late error the same treatment the hedge abort gets:
+          // bench the route so the ladder's next hop keeps a usable budget,
+          // instead of re-stalling on this route every request. Errors that
+          // arrive EARLY (the common Groq tool_use_failed shape) stay unbenced —
+          // a fast verdict costs the ladder nothing.
+          const errStr = failure?.message ?? '';
+          if (
+            budgetMs > 0
+            && typeof errStr === 'string' && errStr.includes('in-band provider error')
+            && Date.now() - attemptStartedAt >= budgetMs * HEDGE_BENCH_MIN_SILENT_FRACTION
+          ) {
+            setCooldown(route.platform, route.modelId, route.keyId, TRUNCATION_BENCH_MS, 'heuristic');
+            console.warn(`[FallbackLoop] ${route.platform}/${route.modelId}: in-band provider error after ${((Date.now() - attemptStartedAt) / 1000).toFixed(1)}s silent — benching the route ${Math.round(TRUNCATION_BENCH_MS / 1000)}s (#1218 Gap 3)`);
+          }
+          const retryErrorClass = classifyAttemptError(failure);
+          attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass: retryErrorClass });
+          traceAttempt(retryErrorClass, failure);
+          lastError = failure;
+          // A still-exempt skipBench failure (format ignored, hidden-reasoning
+          // truncation under the streak limit) is model behavior, not provider
+          // health — recordRetryableFailure skipped the cooldown/penalty for it,
+          // and it must not count toward the "pool looks unhealthy" breaker
+          // either: three prose answers to a json_schema request say nothing
+          // about whether candidate four is up. Once the empty-completion streak
+          // lifts the exemption (#751), the failure counts everywhere.
+          if (!exempt && stopIfBreakerTripped()) return;
+          continue;
+        }
+        // Retry dispatch succeeded: fall through to the outcome contract
+        // check below the catch (the success trace is recorded there).
+      } else {
+        traceAttempt(classifyAttemptError(err), err);
+        hooks.onFatal(route, err, attempt);
+        return;
       }
-      traceAttempt(classifyAttemptError(err), err);
-      hooks.onFatal(route, err, attempt);
-      return;
     }
 
     // Enforce the dispatch contract: 'done'/'committed' mean the response is

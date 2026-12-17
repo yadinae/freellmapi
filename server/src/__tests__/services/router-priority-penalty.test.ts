@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   routeRequest, refreshStatsCache, setRoutingStrategy,
-  recordRateLimitHit, recordSuccess,
+  recordRateLimitHit, recordSuccess, getAllPenalties,
 } from '../../services/router.js';
 import { getDb, initDb } from '../../db/index.js';
 import { addToActiveChain } from '../helpers/chain.js';
@@ -51,7 +51,14 @@ function addModel(opts: { platform: string; modelId: string; priority: number })
   return id;
 }
 
-describe('priority-mode routing penalty under spaced priorities', () => {
+// Phase 7: priority (manual) mode is strictly the operator's stored order.
+// The 429/failure penalty used to reorder the chain (dense-ranked, capped at
+// 10 positions) — which could never reorder chains spaced wider than that,
+// so a 429-ing model stayed pinned at the head while the panel claimed a
+// demotion. The penalty is now recorded but NOT applied to priority ordering:
+// OpenLLM manual walks the chain top to bottom, and a penalized model stays
+// where the operator put it until cooldown skips the whole row.
+describe('priority-mode routing ignores the penalty (Phase 7)', () => {
   beforeEach(() => {
     process.env.DEV_MODE = 'true';
     process.env.NODE_ENV = 'test';
@@ -69,11 +76,10 @@ describe('priority-mode routing penalty under spaced priorities', () => {
     if (ORIGINAL_NODE_ENV === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = ORIGINAL_NODE_ENV;
   });
 
-  // The bug: the penalty is denominated in priority POSITIONS and capped at 10,
-  // so adding it to the raw priority could never reorder a chain the user (or
-  // the enabled-model filter) had spaced wider than that. A model 429-ing every
-  // request stayed pinned at the head of the chain forever.
-  it('demotes a penalized model even when priorities are spaced 10/20/30', () => {
+  // The old behavior demoted the head model here (rank 1 + 3 = 4, behind b's
+  // 2). Phase 7: the penalty no longer moves anything in priority mode — the
+  // model stays at the head until cooldown skips the whole row.
+  it('keeps a penalized model at the head even when priorities are spaced 10/20/30', () => {
     const a = addModel({ platform: 'google', modelId: 'a', priority: 10 });
     addModel({ platform: 'groq', modelId: 'b', priority: 20 });
     addModel({ platform: 'cerebras', modelId: 'c', priority: 30 });
@@ -81,12 +87,15 @@ describe('priority-mode routing penalty under spaced priorities', () => {
 
     expect(routeRequest(100).modelId).toBe('a');
 
-    // One 429 costs PENALTY_PER_429 = 3 positions: rank 1 + 3 = 4, behind b's 2.
+    // One 429 costs PENALTY_PER_429 = 3 positions in the books — and the
+    // books still record it (bandit modes and the panel read it) — but the
+    // priority walk ignores it.
     penalize(a, 1);
-    expect(routeRequest(100).modelId).toBe('b');
+    expect(getAllPenalties().find(p => p.modelDbId === a)?.penalty).toBe(3);
+    expect(routeRequest(100).modelId).toBe('a');
   });
 
-  it('demotes a penalized model when the enabled subset leaves holes in the sequence', () => {
+  it('keeps a penalized model at the head when the enabled subset leaves holes in the sequence', () => {
     // The realistic shape: the catalog was numbered 1..N densely, then most
     // models were switched off, leaving the survivors far apart.
     const a = addModel({ platform: 'google', modelId: 'a', priority: 3 });
@@ -95,7 +104,7 @@ describe('priority-mode routing penalty under spaced priorities', () => {
 
     expect(routeRequest(100).modelId).toBe('a');
     penalize(a, 1);
-    expect(routeRequest(100).modelId).toBe('b');
+    expect(routeRequest(100).modelId).toBe('a');
   });
 
   it('leaves an unpenalized chain in exactly the order the user arranged', () => {
@@ -107,25 +116,25 @@ describe('priority-mode routing penalty under spaced priorities', () => {
     expect(routeRequest(100).modelId).toBe('b');
   });
 
-  it('keeps a dense chain behaving exactly as before', () => {
+  it('keeps a penalized model first on a dense chain too', () => {
     const a = addModel({ platform: 'google', modelId: 'a', priority: 1 });
     addModel({ platform: 'groq', modelId: 'b', priority: 2 });
     refreshStatsCache(getDb(), true);
 
     expect(routeRequest(100).modelId).toBe('a');
     penalize(a, 1);
-    expect(routeRequest(100).modelId).toBe('b');
+    expect(routeRequest(100).modelId).toBe('a');
   });
 
-  it('does not demote past a model penalized even harder', () => {
+  it('ignores penalties on every model: the stored order wins', () => {
     const a = addModel({ platform: 'google', modelId: 'a', priority: 10 });
     const b = addModel({ platform: 'groq', modelId: 'b', priority: 20 });
     addModel({ platform: 'cerebras', modelId: 'c', priority: 30 });
     refreshStatsCache(getDb(), true);
 
-    penalize(a, 1);  // rank 1 + 3 = 4
-    penalize(b, 3);  // rank 2 + 9 = 11
-    // c is unpenalized at rank 3 — the cheapest of the three.
-    expect(routeRequest(100).modelId).toBe('c');
+    penalize(a, 1);  // rank 1 + 3 = 4 in the books
+    penalize(b, 3);  // rank 2 + 9 = 11 in the books
+    // c is unpenalized — under the old rule it would win. Phase 7: a stays.
+    expect(routeRequest(100).modelId).toBe('a');
   });
 });

@@ -269,6 +269,14 @@ export interface RouteResult {
   displayName: string;
   contextWindow: number | null;
   /**
+   * The routing strategy this route was selected under (Phase 7). The
+   * fallback loop reads it to apply manual-mode rules — same-hop retry,
+   * whole-row skip on 429/401 — without every surface threading the
+   * strategy through the loop hooks. Optional so test doubles and any
+   * future construction path simply mean "not priority".
+   */
+  strategy?: RoutingStrategy;
+  /**
    * The custom endpoint this route belongs to, '' for catalog platforms (#651).
    * Carried on the route so the failure path can attribute a retirement signal
    * to ONE relay instead of every relay serving the same model id.
@@ -896,6 +904,24 @@ export function effectiveRoutingStrategy(): RoutingStrategy {
   return getClientContext().routingStrategy ?? 'balanced';
 }
 
+/**
+ * The strategy a request routes under, given the chain it will walk and an
+ * optional `auto:<axis>` override — the exact resolution routeRequest applies
+ * (override, then the chain's own preset, then the operator's setting).
+ * Surfaces that need the strategy BEFORE routing (sticky suppression,
+ * Phase 7) use this instead of re-deriving it, so the two can never drift.
+ * Under 'decision' the pick is per-request, so a sticky request — for which
+ * applyDecisionRouting is skipped (pinned) — resolves to Balanced here, the
+ * same preset routeRequest resolves for it.
+ */
+export function resolveRequestStrategy(chain: ChainRow[] | undefined, strategyOverride?: PresetStrategy): RoutingStrategy {
+  const chainPreset = chain?.find(e => e.profile_strategy)?.profile_strategy;
+  return strategyOverride
+    ?? ((chainPreset && VALID_STRATEGIES.includes(chainPreset as RoutingStrategy))
+      ? (chainPreset as RoutingStrategy)
+      : effectiveRoutingStrategy());
+}
+
 function weightsFor(strategy: RoutingStrategy): RoutingWeights | null {
   return weightsWithPeak(strategy).weights;
 }
@@ -1431,38 +1457,19 @@ function orderChain(chain: ChainRow[], strategy: RoutingStrategy, sampled = true
   const tier = (e: ChainRow) => e.match_tier ?? 0;
   let weights = weightsFor(strategy);
   if (!weights) {
-    // Legacy priority mode: manual chain order + the 429/failure penalty,
-    // ascending.
-    //
-    // The penalty is denominated in PRIORITY POSITIONS — PENALTY_PER_429 = 3
-    // positions per rate limit, PENALTY_PER_FAIL = 1 per upstream failure,
-    // capped at MAX_PENALTY = 10 — so adding it to the RAW priority only ever
-    // reorders a chain whose neighbours sit within 10 of each other. Nothing
-    // guarantees that, and several ordinary paths guarantee the opposite:
-    //   - PUT /api/fallback validates `priority` as a bare z.number(), so any
-    //     spacing the caller likes (10 / 20 / 30) is persisted verbatim;
-    //   - the seed and sort-preset paths number the WHOLE catalog 1..N, while
-    //     this chain is only the ENABLED subset (`JOIN models m ON
-    //     m.enabled = 1`) — switching models off punches arbitrarily large
-    //     holes in the surviving sequence;
-    //   - resolveModelGroupCandidates hydrates scattered group members with
-    //     whatever COALESCE(fc.priority, 0) they happen to carry.
-    // On any of those the penalty was silently INERT: a model 429-ing every
-    // single request stayed pinned at the head of the chain forever, and the
-    // routing panel's "effective priority" claimed a demotion that never
-    // happened.
-    //
-    // So rank first, then penalize. Sort by the manual priority, re-number the
-    // survivors densely 1..N, and add the penalty to THAT rank. Dense ranking
-    // is monotonic in priority, so an unpenalized chain comes out in exactly
-    // the order the user arranged (tier still dominates as the outer sort key,
-    // and the raw priority remains the tiebreaker); the difference is that one
-    // penalty position now means what it says — one position.
+    // Legacy priority mode: manual chain order, ascending — STRICTLY the
+    // operator's stored order (Phase 7). No 429/failure penalty reordering:
+    // OpenLLM manual walks the chain top to bottom, and a penalized model
+    // stays where the operator put it until cooldown skips the whole row
+    // (fallback-loop.ts). The penalty is still RECORDED — recordRateLimitHit
+    // / recordModelFailure feed the bandit strategies and the dashboard
+    // penalty inspector — only its use in priority ordering is gone. (The
+    // dense-rank design this replaces is documented in git history: the
+    // penalty was denominated in priority positions and capped at 10, so it
+    // could never reorder chains spaced wider than that.)
     return chain
       .map((e, i) => ({ e, i }))
-      .sort((a, b) => a.e.priority - b.e.priority || a.i - b.i)
-      .map(({ e, i }, rank) => ({ e, i, eff: rank + 1 + getPenalty(e.model_db_id) }))
-      .sort((a, b) => tier(a.e) - tier(b.e) || a.eff - b.eff || a.e.priority - b.e.priority || a.i - b.i)
+      .sort((a, b) => tier(a.e) - tier(b.e) || a.e.priority - b.e.priority || a.i - b.i)
       .map(x => x.e);
   }
 
@@ -2519,7 +2526,9 @@ export function resolveFusionCandidate(
  * resolution, vision filtering, sticky sessions — is strategy-independent.
  *
  * If preferredModelDbId is set, that model gets tried FIRST (sticky sessions).
- * This prevents hallucination from model switching mid-conversation.
+ * This prevents hallucination from model switching mid-conversation. In
+ * priority mode the surfaces do not pass a sticky preference at all (Phase 7:
+ * every turn starts from the chain head); an explicit client pin still pins.
  *
  * @param estimatedTokens - estimated total tokens for rate limit check
  * @param skipKeys - set of "platform:modelId:keyId" to skip (failed on this request)
@@ -2539,13 +2548,12 @@ export function routeRequest(estimatedTokens = 1000, skipKeys?: Set<string>, pre
   // Precedence for THIS request: an `auto:<axis>` alias (#1628) first, then the
   // chain's own preset, then whatever the request otherwise routes with (the
   // operator's setting, or the preset the 'decision' model picked, #1354).
-  // Ranking still goes through orderChain, so the reliability floor and the
-  // rate-limit/failure penalties keep applying; only the base preset changes.
-  const chainPreset = rawChain.find(e => e.profile_strategy)?.profile_strategy;
-  const strategy = strategyOverride
-    ?? ((chainPreset && VALID_STRATEGIES.includes(chainPreset as RoutingStrategy))
-      ? (chainPreset as RoutingStrategy)
-      : effectiveRoutingStrategy());
+  // Ranking still goes through orderChain, so the reliability floor keeps
+  // applying; the rate-limit/failure penalties apply in bandit modes only —
+  // priority mode is strict stored order (Phase 7). The resolved strategy
+  // rides on the returned route so the fallback loop can apply manual-mode
+  // rules without a second resolution.
+  const strategy = resolveRequestStrategy(rawChain, strategyOverride);
   if (strategy !== 'priority') refreshStatsCache(db);
 
   const chain = rawChain.filter(e => e.enabled);
@@ -2692,10 +2700,23 @@ export function routeRequest(estimatedTokens = 1000, skipKeys?: Set<string>, pre
     // Personal interaction only: a sticky choice or preset is not an explicit request.
     if ((e.platform === 'meganova' || e.platform === 'kado') && explicitModel !== e.model_id) continue;
     if (requireTools && e.model_db_id !== preferredModelDbId && isToolBenched(e.platform, e.model_id, e.endpoint_scope)) {
+      // Phase 7: in priority mode a tool-benched model is skipped outright,
+      // not deferred to the back — manual order is the operator's order, and
+      // a deferred row would still be tried before the next hop.
+      if (strategy === 'priority') { diag.push(`${e.platform}/${e.model_id}: tool-benched, skipped in priority mode`); continue; }
       toolDeferred.push(e);
       continue;
     }
-    (fitsContextWindow(e.platform, e.context_window, estimatedTokens, exactOutputReserve) ? servingChain : marginDeferred).push(e);
+    const fitsMargin = fitsContextWindow(e.platform, e.context_window, estimatedTokens, exactOutputReserve);
+    if (!fitsMargin && strategy === 'priority' && e.model_db_id !== preferredModelDbId) {
+      // Phase 7: same for the margin — a margin-violating model is skipped,
+      // not deferred. An explicit pin is exempt (the client named that model;
+      // the margin is a soft preference, and the hard context-strict skip
+      // below still guards it against a guaranteed 413).
+      diag.push(`${e.platform}/${e.model_id}: context window below the safety margin, skipped in priority mode`);
+      continue;
+    }
+    (fitsMargin ? servingChain : marginDeferred).push(e);
   }
   servingChain.push(...marginDeferred, ...toolDeferred);
 
@@ -2766,7 +2787,10 @@ export function routeRequest(estimatedTokens = 1000, skipKeys?: Set<string>, pre
     // can serve right now — in which case we fall through to the next model in
     // the sorted chain for THIS request (no explicit penalty needed).
     const route = selectKeyForModel(entry, estimatedTokens, skipKeys, diag);
-    if (route) return route;
+    if (route) {
+      route.strategy = strategy;
+      return route;
+    }
   }
 
   // The aggregate keyless line rides in diagnostics but NOT in the summary's
