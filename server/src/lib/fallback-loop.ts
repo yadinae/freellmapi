@@ -539,35 +539,17 @@ function consumeSkipBenchExemption(route: RouteResult, err: any): boolean {
 }
 
 /**
- * Apply the full per-key failure bookkeeping shared by every surface after a
- * retryable failure:
- *   - rule out the WHOLE model for the rest of the request on a 404 (removed
- *     upstream) or 403 (off this key's tier) — a sibling key would fail it the
- *     same way (PR #111 / issue #256);
- *   - bench this model+key via cooldownForError;
- *   - demote the model in the scorer ONLY when the failure exhausted it — i.e.
- *     no sibling key can still serve it (#454 gate). skipKeys already contains
- *     the just-failed key here, preserving #479's "count budget across keys"
- *     semantics: hasOtherUsableKey excludes both the failed key and skipKeys;
- *   - learn a provider-reported ceiling (e.g. a Groq 413 "TPM: Limit 30000")
- *     from the error body so the next pre-check fails over before the 413.
- *
- * Reasoning-truncation exemption: an error thrown with `skipBench: true` (a
- * reasoning model that spent the whole max_tokens budget on hidden reasoning,
- * finish_reason 'length') still fails over — the key is skipped for THIS
- * request — but is NOT a provider-health signal, so no cooldown, no model
- * penalty, and no limit-learning are recorded. Benching those was costing
- * healthy models a 90s cooldown + a scorer penalty per truncated turn. The
- * exemption is streak-bounded (#751): from the EMPTY_COMPLETION_STREAK_LIMITth
- * consecutive empty completion on the same model+key it stops applying, until
- * a success (or a normally-penalized failure) resets the streak.
- *
- * Returns whether the skipBench exemption held for this failure, so the loop
- * can keep the breaker in lockstep with the bench decision.
- *
- * Callers add the just-failed key to skipKeys via this function (do not pre-add).
+ * Routing-skip half of recordRetryableFailure, shared with
+ * recordRetryableFailureSkips (Phase 7 review P2-1, round 2): the
+ * request-scoped skip signals (skipModels / skipPlatforms / skipKeys), the
+ * retirement note, and the routing-relevant learning (size latch,
+ * output-cap, limit/context learning). No cooldown, no penalty, no model
+ * failure window, no streak consumption. Returns whether the caller should
+ * proceed to the bookkeeping half, and the exempt value to return when it
+ * must not (a 405 is exempt from the breaker; the other early exits are
+ * not).
  */
-export function recordRetryableFailure(route: RouteResult, err: any, state: FallbackState, now: number = Date.now()): boolean {
+function applyRetryableRoutingSkips(route: RouteResult, err: any, state: FallbackState): { proceed: boolean; exempt: boolean } {
   // Phase 7: in priority (manual) mode a 429 rules out the WHOLE model row
   // for the rest of the request — no sibling-key retry. OpenLLM manual skips
   // the entire row on cooldown; the key-only skip below would walk the
@@ -681,7 +663,7 @@ export function recordRetryableFailure(route: RouteResult, err: any, state: Fall
     } else {
       state.skipPlatforms.add(route.platform);
     }
-    return true;
+    return { proceed: false, exempt: true };
   }
   // An adapter's own "cannot serve this" rejection (#1876: Gizmo asked for
   // tools or images, a catalog id outside an adapter's tested allow-list) is a
@@ -690,7 +672,7 @@ export function recordRetryableFailure(route: RouteResult, err: any, state: Fall
   // ordinary requests.
   if (err?.providerRejection === 'request' || err?.providerRejection === 'model') {
     state.skipModels.add(route.modelDbId);
-    return false;
+    return { proceed: false, exempt: false };
   }
   // Too big for this model is a fact about the REQUEST, not the model's
   // health: it still serves every smaller request. Skip it for this request
@@ -702,7 +684,7 @@ export function recordRetryableFailure(route: RouteResult, err: any, state: Fall
     learnLimitFromError(route.modelDbId, err);
     const refusedTokens = Math.max(state.estimatedTotalTokens ?? 0, state.observedTotalTokens ?? 0, state.observedInputTokens ?? 0);
     learnContextWindowFromError(route.modelDbId, err, refusedTokens > 0 ? refusedTokens : undefined);
-    return false;
+    return { proceed: false, exempt: false };
   }
   // A max_tokens above this model's output ceiling (Claude Code asks for
   // 128000; Groq gpt-oss and Ollama Cloud's Nemotron stop at 65536) is the
@@ -719,8 +701,55 @@ export function recordRetryableFailure(route: RouteResult, err: any, state: Fall
     } else {
       state.skipModels.add(route.modelDbId);
     }
-    return false;
+    return { proceed: false, exempt: false };
   }
+  return { proceed: true, exempt: false };
+}
+
+/**
+ * Skip-only variant of recordRetryableFailure for the retry error of a
+ * Phase 7 same-hop retry: the first failure's cooldown/penalty was already
+ * booked before the retry, so the retry error must not be booked again —
+ * but its routing signals still matter (a retry 503 on a platform-wide
+ * outage must rule the platform out, a retry 404 must note the retirement,
+ * a retry 413 must latch the size). Applies only the routing skips above.
+ */
+export function recordRetryableFailureSkips(route: RouteResult, err: any, state: FallbackState): void {
+  applyRetryableRoutingSkips(route, err, state);
+}
+
+/**
+ * Apply the full per-key failure bookkeeping shared by every surface after a
+ * retryable failure:
+ *   - rule out the WHOLE model for the rest of the request on a 404 (removed
+ *     upstream) or 403 (off this key's tier) — a sibling key would fail it the
+ *     same way (PR #111 / issue #256);
+ *   - bench this model+key via cooldownForError;
+ *   - demote the model in the scorer ONLY when the failure exhausted it — i.e.
+ *     no sibling key can still serve it (#454 gate). skipKeys already contains
+ *     the just-failed key here, preserving #479's "count budget across keys"
+ *     semantics: hasOtherUsableKey excludes both the failed key and skipKeys;
+ *   - learn a provider-reported ceiling (e.g. a Groq 413 "TPM: Limit 30000")
+ *     from the error body so the next pre-check fails over before the 413.
+ *
+ * Reasoning-truncation exemption: an error thrown with `skipBench: true` (a
+ * reasoning model that spent the whole max_tokens budget on hidden reasoning,
+ * finish_reason 'length') still fails over — the key is skipped for THIS
+ * request — but is NOT a provider-health signal, so no cooldown, no model
+ * penalty, and no limit-learning are recorded. Benching those was costing
+ * healthy models a 90s cooldown + a scorer penalty per truncated turn. The
+ * exemption is streak-bounded (#751): from the EMPTY_COMPLETION_STREAK_LIMITth
+ * consecutive empty completion on the same model+key it stops applying, until
+ * a success (or a normally-penalized failure) resets the streak.
+ *
+ * Returns whether the skipBench exemption held for this failure, so the loop
+ * can keep the breaker in lockstep with the bench decision.
+ *
+ * Callers add the just-failed key to skipKeys via this function (do not pre-add).
+ */
+export function recordRetryableFailure(route: RouteResult, err: any, state: FallbackState, now: number = Date.now()): boolean {
+  const routing = applyRetryableRoutingSkips(route, err, state);
+  if (!routing.proceed) return routing.exempt;
   if (consumeSkipBenchExemption(route, err)) return true;
   // Also benches the key across the platform for an account verdict (a
   // suspended plan, a shared-wallet empty 402): see applyCooldownForError.
@@ -864,6 +893,10 @@ function isUnauthorizedClassError(err: any): boolean {
   if (status === 401) return true;
   if (status !== 0) return false;
   const msg = (err?.message ?? '').toLowerCase();
+  // Round-2 P2-4: a status-less relay error that names a 403/forbidden is
+  // the 403 case, not a 401 — it keeps the sibling-key rotation instead of
+  // whole-row skipping via the message fallback.
+  if (msg.includes('403') || msg.includes('forbidden')) return false;
   return msg.includes('401') || msg.includes('unauthorized') || msg.includes('authentication failed');
 }
 
@@ -2061,8 +2094,9 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     // before the retry: fresh silent state, a fresh hedge timer for the
     // REMAINING budget (the retry is a second dispatch inside this hop, so
     // it gets budget protection regardless of the attempt index), and a
-    // fresh watch. Returns false when no wall budget remains, in which case
-    // the caller skips the retry and books the first failure normally.
+    // fresh watch. Returns false when less than a minimum dispatch run
+    // remains — the gate's reserve is checked pre-sleep, but the sleep can
+    // overshoot in real time, so this re-checks after it.
     const resetWatchForRetry = (): boolean => {
       if (hedgeTimer) {
         clearTimeout(hedgeTimer);
@@ -2076,7 +2110,7 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
       silentSettled = false;
       if (budgetMs > 0) {
         const remaining = budgetMs - (Date.now() - startedAt);
-        if (remaining <= 0) return false;
+        if (remaining < MANUAL_RETRY_MIN_DISPATCH_MS) return false;
         if (hooks.abortInFlight) {
           hedgeTimer = setTimeout(() => {
             hedgeTimer = undefined;
@@ -2190,18 +2224,26 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
       if (isRetryableError(err)) {
         // Phase 7: priority (manual) mode retries the same hop once, in
         // place, on a transient failure — OpenLLM's armManualRetry. The
-        // retry reuses the just-failed route directly: recordRetryableFailure
-        // has not run yet, so no skip state excludes it, and the route's
+        // retry reuses the just-failed route directly, so the skip state
+        // booked for the first failure cannot exclude it, and the route's
         // lease is still held (the finally below releases it only when this
-        // iteration ends). Bounded three ways: once per hop, only while the
-        // wall budget still fits the pause, and only while total dispatches
-        // stay within the attempt cap. The first failure is recorded on the
-        // trail before the retry, so the trail shows two consecutive records
-        // on the same model_id ~3s apart. A retry that throws is handled by
-        // the normal path below with the new error — except a client abort
-        // (clean return, never booked as a failure) and a hedge abort (the
-        // wall budget expired mid-retry: timedOut exhaustion, as usual).
-        // `failure` is the error the normal path books: the first error,
+        // iteration ends). Bounded four ways: once per hop, only while the
+        // wall budget still fits the pause plus a minimum dispatch run,
+        // only while total dispatches stay within the attempt cap, and only
+        // while the breaker would not trip on this failure. The first
+        // failure is recorded on the trail before the retry, so the trail
+        // shows two consecutive records on the same model_id ~3s apart.
+        // Booking invariant (P2-1, P2-2 round 2): the first failure's
+        // cooldown/penalty is booked BEFORE the retry, and it stands
+        // whatever the retry does afterwards — a client abort mid-retry
+        // returns without booking the retry's error, but the first
+        // failure's bench is already in place. A disconnect DURING the
+        // pause returns before booking, so it books nothing. A retry that
+        // throws is handled by the normal path below: only the retry
+        // error's routing skips are applied on top of the first booking,
+        // except a client abort (clean return) and a hedge abort (the wall
+        // budget expired mid-retry: timedOut exhaustion, as usual).
+        // `failure` is the error the normal path reports: the first error,
         // or the retry's error when the retry ran and failed.
         const errorClass = classifyAttemptError(err);
         let failure = err;
@@ -2259,7 +2301,9 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
             } catch (retryErr: any) {
               if (isClientAbortError(retryErr)) {
                 const elapsedMs = Date.now() - startedAt;
-                console.log(`[FallbackLoop] client disconnected mid-attempt on ${route.platform}/${route.modelId} — upstream canceled, stopping without benching`);
+                // The first failure's bench stands (booked before the
+                // retry); only the retry's own error goes unbooked.
+                console.log(`[FallbackLoop] client disconnected mid-retry on ${route.platform}/${route.modelId} — upstream canceled, stopping (the first failure's bench stands)`);
                 logRequest(route.platform, route.modelId, route.keyId, 'canceled', 0, 0, elapsedMs,
                   `client disconnected after ${(elapsedMs / 1000).toFixed(1)}s; upstream request canceled`);
                 traceAttempt('client_abort');
@@ -2272,7 +2316,7 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
                     { status: 504 },
                   );
                 } else {
-                  console.log(`[FallbackLoop] retry time budget expired mid-attempt on ${route.platform}/${route.modelId} — rendering timedOut exhaustion without benching`);
+                  console.log(`[FallbackLoop] retry time budget expired mid-attempt on ${route.platform}/${route.modelId} — rendering timedOut exhaustion (the first failure's bench stands; the hedge abort itself adds none)`);
                   onExhausted(
                     exhaustedRetryError(lastError, maxRetries, { attempts, timedOut: true, budgetMs }),
                     { attempts, timedOut: true },
@@ -2288,9 +2332,20 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
         }
         if (!retried) {
           // P2-1: when a retry ran, the first failure is already booked
-          // (above); booking the retry's error too would double-count the
-          // hop. When no retry ran, book the (only) failure here as before.
-          const exempt = firstFailureBooked ? firstExempt : recordRetryableFailure(route, failure, hooks.state);
+          // (above). Booking the retry's error too would double-count the
+          // hop — but its routing signals still matter (round 2): a retry
+          // 503 must still rule the platform out, a retry 404 must still
+          // note the retirement, a retry 413 must still latch the size.
+          // Apply those skips only, with no cooldown, penalty, or breaker
+          // counting. When no retry ran, book the (only) failure here as
+          // before.
+          let exempt: boolean;
+          if (firstFailureBooked) {
+            recordRetryableFailureSkips(route, failure, hooks.state);
+            exempt = firstExempt;
+          } else {
+            exempt = recordRetryableFailure(route, failure, hooks.state);
+          }
           // An in-band provider error that arrives only after the attempt has
           // silently consumed most of the operator's whole budget (#1218 Gap 3:
           // nvidia ran 140.7s before surfacing "Service temporarily overloaded",

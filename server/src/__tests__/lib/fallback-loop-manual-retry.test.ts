@@ -23,6 +23,7 @@ import {
   type FallbackHooks,
 } from '../../lib/fallback-loop.js';
 import { newHedgeAbortError } from '../../lib/error-classify.js';
+import { currentUpstreamWatch } from '../../lib/upstream-watch.js';
 import { getAllPenalties } from '../../services/router.js';
 import type { RouteResult } from '../../services/router.js';
 
@@ -327,6 +328,10 @@ describe('priority same-hop retry (Phase 7)', () => {
     const penalty = getAllPenalties().find(p => p.modelDbId === routeA.modelDbId);
     expect(penalty?.count).toBe(1);
     expect(penalty?.penalty).toBe(3); // PENALTY_PER_429, not the 503's +1
+    // Round-2 P2-1: the retry error's routing signals still apply — the
+    // retry 503 rules the platform out for the rest of the request, even
+    // though its cooldown/penalty were not booked twice.
+    expect(state.skipPlatforms.has('fake')).toBe(true);
   });
 
   it('does not burn a retry when the breaker would trip on this failure (P2-2)', async () => {
@@ -347,6 +352,67 @@ describe('priority same-hop retry (Phase 7)', () => {
     await p;
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect(onExhausted).toHaveBeenCalledTimes(1);
+  });
+
+  it('a retry that stalls after opening a stream is silent-capped as a 504 (P2-5b round 2)', async () => {
+    // The retry opens a stream and then sends no bytes: the rebuilt watch's
+    // silent cap must fire (not the stale first-dispatch state), synthesize
+    // the 504 stall error, and fail over to the next row.
+    const routeA = fakeRoute({ strategy: 'priority' });
+    const routeB = fakeRoute({ strategy: 'priority' });
+    const state = newFallbackState();
+    let routed = 0;
+    let ctrl = new AbortController();
+    const abortInFlight = vi.fn(() => { ctrl.abort(newHedgeAbortError()); ctrl = new AbortController(); });
+    const onExhausted = vi.fn();
+    const attemptLog: AttemptRecord[] = [];
+    const dispatch = vi.fn()
+      .mockImplementationOnce(async () => {
+        // The first dispatch opens a stream (spending the watch) and then
+        // fails fast: on pre-fix code the retry reuses this spent watch, so
+        // its opened() is a no-op and the retry stalls forever. The fix
+        // rebuilds the watch before the retry.
+        currentUpstreamWatch()?.opened(60_000);
+        throw err429();
+      })
+      .mockImplementationOnce(async () => {
+        currentUpstreamWatch()?.opened(60_000);
+        return await new Promise((_resolve, reject) => {
+          ctrl.signal.addEventListener('abort', () => reject(newHedgeAbortError()), { once: true });
+        });
+      })
+      .mockImplementation(async () => 'done' as const);
+    const p = runFallbackLoop(hooksSkeleton({
+      state,
+      route: () => (routed++ === 0 ? routeA : routeB),
+      dispatch,
+      onExhausted,
+      attemptLog,
+      streaming: true,
+      attemptSilentMs: 100,
+      abortInFlight,
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(100);
+    await p;
+    expect(dispatch.mock.calls.map(c => (c[0] as RouteResult).modelDbId)).toEqual([
+      routeA.modelDbId, routeA.modelDbId, routeB.modelDbId,
+    ]);
+    expect(onExhausted).not.toHaveBeenCalled();
+    // Two aborts: the first dispatch's stale silent timer firing mid-pause
+    // (harmless — nothing is listening then), then the retry's fresh cap.
+    expect(abortInFlight).toHaveBeenCalledTimes(2);
+    expect(attemptLog).toHaveLength(2);
+    expect(attemptLog[0]).toMatchObject({ errorClass: 'rate_limited' });
+    expect(attemptLog[1]).toMatchObject({ errorClass: 'timeout' });
+    // The 504's routing skips apply without a second booking.
+    expect(state.skipPlatforms.has('fake')).toBe(true);
+    const penalty = getAllPenalties().find(p => p.modelDbId === routeA.modelDbId);
+    expect(penalty?.count).toBe(1);
+    expect(penalty?.penalty).toBe(3);
   });
 
   it('a stalled retry dispatch is hedge-aborted at the remaining wall budget (P1-1)', async () => {
@@ -426,5 +492,22 @@ describe('priority whole-row skip on 429/401 (Phase 7)', () => {
     recordAuthFailure(route, state, Object.assign(new Error('403 {"type":"auth_error","message":"Invalid API key"}'), { status: 403 }));
     expect(state.skipModels.has(route.modelDbId)).toBe(false);
     expect(state.skipKeys.has(`fake:fake-model:${route.keyId}`)).toBe(true);
+  });
+
+  it('recordAuthFailure keeps the sibling-key path on a status-less 403 "unauthorized" (P2-4 round 2)', () => {
+    // No numeric status, but the message names a 403 — the 403 case, not a
+    // 401, so it must not whole-row skip via the message fallback.
+    const route = fakeRoute({ strategy: 'priority' });
+    const state = newFallbackState();
+    recordAuthFailure(route, state, new Error('403 Forbidden: unauthorized'));
+    expect(state.skipModels.has(route.modelDbId)).toBe(false);
+    expect(state.skipKeys.has(`fake:fake-model:${route.keyId}`)).toBe(true);
+  });
+
+  it('recordAuthFailure still whole-row skips on a status-less 401 message', () => {
+    const route = fakeRoute({ strategy: 'priority' });
+    const state = newFallbackState();
+    recordAuthFailure(route, state, new Error('401 Unauthorized'));
+    expect(state.skipModels.has(route.modelDbId)).toBe(true);
   });
 });

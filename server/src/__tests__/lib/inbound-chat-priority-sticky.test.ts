@@ -69,4 +69,29 @@ describe('inbound-chat resolvePin sticky suppression (Phase 7 P1-2)', () => {
     expect(pin.strictChain?.some(r => r.model_db_id === pinnedId)).toBe(true);
     expect(pin.pinnedLabel).toBe('pinned-model');
   });
+
+  it('suppresses a sticky member inside a pinned group under priority (P2-5c round 2)', () => {
+    // Two providers of the same logical model form one group. A session
+    // stuck to the second member must follow it under balanced, but under
+    // priority the group starts from its first member (chain head).
+    const db = getDb();
+    const memberA = addModel('fake-a', 'shared-model', 1);
+    const memberB = addModel('fake-b', 'shared-model', 2);
+    db.prepare(`
+      INSERT INTO api_keys (platform, label, encrypted_key, iv, auth_tag, status, enabled)
+      VALUES ('fake-a', 'k', 'enc', 'iv', 'tag', 'healthy', 1), ('fake-b', 'k', 'enc', 'iv', 'tag', 'healthy', 1)
+    `).run();
+    setStickyModel(messages, memberB, 'sess-1', 'shared-model');
+
+    setRoutingStrategy('balanced');
+    const balancedPin = resolvePin('shared-model', messages, 'sess-1');
+    expect(balancedPin.preferredModel).toBe(memberB);
+    expect(balancedPin.strictChain?.map(r => r.model_db_id).sort()).toEqual([memberA, memberB].sort());
+
+    setRoutingStrategy('priority');
+    const priorityPin = resolvePin('shared-model', messages, 'sess-1');
+    expect(priorityPin.preferredModel).toBeUndefined();
+    expect(priorityPin.strictChain?.map(r => r.model_db_id).sort()).toEqual([memberA, memberB].sort());
+    expect(priorityPin.pinnedLabel).toBe('shared-model');
+  });
 });
