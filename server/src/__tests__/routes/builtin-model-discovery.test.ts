@@ -3,6 +3,7 @@ import type { Express } from 'express';
 import { createApp } from '../../app.js';
 import { initDb, getDb, setSetting } from '../../db/index.js';
 import { MIN_CONTEXT_WINDOW_SETTING } from '../../lib/min-context-window.js';
+import { applyProxyUrl } from '../../lib/proxy.js';
 import { resetBuiltinDiscoveryThrottle } from '../../services/builtin-model-discovery.js';
 import { mintDashboardToken, isGatedApiPath } from '../helpers/auth.js';
 
@@ -56,7 +57,31 @@ function modelRows(platform: string) {
 describe('built-in provider model discovery routes (#1348)', () => {
   let app: Express;
 
+  // Proxy setup adapted from
+  // server/src/__tests__/services/builtin-model-discovery.test.ts (its
+  // beforeEach/afterEach block) — but NOT copied verbatim, on purpose. This
+  // VM exports ALL_PROXY et al., and proxyFetch routes through undici's
+  // ProxyAgent instead of the global fetch stubbed here — without clearing
+  // the proxy (and resetting the cached proxy state to direct) the stubs
+  // never see the request and the tests hit the real upstreams (401s).
+  // The one deliberate difference: NO_PROXY/no_proxy are NOT deleted.
+  // This file's request helper issues real HTTP to 127.0.0.1 via the
+  // unstubbed fetch, and with NODE_USE_ENV_PROXY=1 Node consults NO_PROXY
+  // for the loopback bypass — deleting it sends the request to the ambient
+  // egress proxy, which cannot reach the test process's loopback port and
+  // does not fail fast, so every request hangs until the 5s timeout (4/4
+  // timeouts, the F1 lesson from the min-context route test). Keep the
+  // loopback bypass; the services test has no localhost HTTP helper, so
+  // it can delete the whole list.
+  const PROXY_ENV_VARS = ['ALL_PROXY', 'all_proxy', 'HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'PROXY_URL'] as const;
+  const savedProxyEnv = new Map<string, string>();
+
   beforeEach(() => {
+    for (const name of PROXY_ENV_VARS) {
+      if (process.env[name] !== undefined) savedProxyEnv.set(name, process.env[name]!);
+      delete process.env[name];
+    }
+    applyProxyUrl('');
     process.env.ENCRYPTION_KEY = '0'.repeat(64);
     // The key-save trigger is exercised in its own test; keep the others to
     // the dashboard action so a background pass cannot race them.
@@ -73,6 +98,9 @@ describe('built-in provider model discovery routes (#1348)', () => {
     globalThis.fetch = realFetch;
     getDb().prepare('DELETE FROM settings WHERE key = ?').run(MIN_CONTEXT_WINDOW_SETTING);
     vi.restoreAllMocks();
+    for (const name of PROXY_ENV_VARS) delete process.env[name];
+    for (const [name, value] of savedProxyEnv) process.env[name] = value;
+    savedProxyEnv.clear();
   });
 
   it('lists an eligible built-in provider\'s models through its registered base URL', async () => {
