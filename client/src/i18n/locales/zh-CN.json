@@ -189,8 +189,6 @@
     "injectSystemDateAlways": "始终",
     "readyOnlyModels": "仅列出当前可用的模型",
     "readyOnlyModelsHelp": "加载模型列表的应用（例如 Open WebUI）只会看到此刻能接收请求的模型。模型一旦可用就会重新出现。应用仍可请求完整列表。",
-    "minContextWindow": "最小上下文窗口",
-    "minContextWindowHelp": "只有上下文窗口达到该值的模型才会留在路由池中；窗口未知的模型不受影响。关闭表示不限制。",
     "updateNowSlow": "耗时比平常长。完成后页面会重新加载。"
   },
   "models": {
@@ -366,6 +364,9 @@
     "minReliabilityFloor": "最低可靠性门槛",
     "minReliabilityFloorHint": "当模型的实测成功率低于此值时将其移出路由。0.8 即 80%。留空表示关闭——历史样本不足的模型始终保留，以便新模型仍有机会被尝试。绝不会让整条链变空。",
     "minReliabilityFloorOff": "关闭",
+    "minContextWindow": "最小上下文窗口",
+    "minContextWindowHint": "上下文窗口小于该值的模型完全不参与路由——这是全局路由池门禁，不是下方本页的视图筛选。窗口未知的模型不受影响。关闭表示不限制。",
+    "minContextWindowOff": "关闭",
     "providerMomentAttribution": "把限流失败归因到渠道",
     "providerMomentAttributionHint": "开启后，429、5xx、超时和连接中断会被视为「渠道这一刻不行」：仍会冷却对应的 key，但不再计入模型的可靠性评分。默认关闭——关闭即保持现有评分行为。",
     "guardrails": "护栏",

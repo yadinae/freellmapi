@@ -7,7 +7,7 @@ import { getSetting } from '../db/index.js';
 // so 128k keeps 512k and 1M models — and distinct from the per-request
 // fitsContextWindow check, which only compares THIS request's estimated size.
 //
-// Stored as a plain settings string ('off' | '32k' | '128k' | '512k' | '1m'),
+// Stored as a plain settings string ('off' | '32k' | '128k' | '200k' | '512k' | '1m'),
 // parsed on every call: cheap (better-sqlite3 sync read), picks up dashboard
 // changes without a restart, and a garbage value disables the gate rather than
 // emptying the pool.
@@ -17,9 +17,14 @@ export const MIN_CONTEXT_WINDOW_SETTING = 'min_context_window';
 // The named presets. '1m' is 1,048,576 (the binary MiB-scale window the
 // largest catalog rows actually advertise), not a round 1,000,000 — matching
 // the catalog keeps the gate consistent with what /v1/models publishes.
+// '200k' is the decimal 200,000, matching its label and the decimal buckets
+// the dashboard's context toolbar already uses (32K/128K/1M); it is NOT
+// 204,800 — the 32k/128k/512k values above are binary because those are the
+// windows the catalog rows actually advertise.
 export const MIN_CONTEXT_WINDOW_PRESETS: Record<string, number> = {
   '32k': 32_768,
   '128k': 131_072,
+  '200k': 200_000,
   '512k': 524_288,
   '1m': 1_048_576,
 };

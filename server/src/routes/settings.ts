@@ -365,7 +365,10 @@ settingsRouter.get('/min-context-window', (_req: Request, res: Response) => {
 const minContextWindowPutSchema = z.object({
   value: z.union([
     z.literal('off'),
-    z.string().regex(/^(32k|128k|512k|1m)$/i),
+    // Deliberately NOT derived from MIN_CONTEXT_WINDOW_PRESETS: zod needs a
+    // static literal list, so this regex is the second copy of the preset set
+    // — keep it in sync with lib/min-context-window.ts when presets change.
+    z.string().regex(/^(32k|128k|200k|512k|1m)$/i),
   ]),
 });
 
@@ -375,7 +378,7 @@ const minContextWindowPutSchema = z.object({
 settingsRouter.put('/min-context-window', (req: Request, res: Response) => {
   const parsed = minContextWindowPutSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: { message: "Invalid min context window: value must be 'off', '32k', '128k', '512k', or '1m'", type: 'invalid_request_error' } });
+    res.status(400).json({ error: { message: "Invalid min context window: value must be 'off', '32k', '128k', '200k', '512k', or '1m'", type: 'invalid_request_error' } });
     return;
   }
   setSetting(MIN_CONTEXT_WINDOW_SETTING, parsed.data.value.toLowerCase());

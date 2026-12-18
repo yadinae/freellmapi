@@ -189,8 +189,6 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "عرض النماذج الجاهزة الآن فقط",
     "readyOnlyModelsHelp": "التطبيقات التي تحمّل قائمة النماذج، مثل Open WebUI، ترى فقط النماذج التي يمكنها استقبال طلب الآن. يظهر النموذج مجددًا فور أن يصبح جاهزًا. ولا يزال بإمكان التطبيق طلب القائمة الكاملة.",
-    "minContextWindow": "Minimum context window",
-    "minContextWindowHelp": "Only models with a context window at least this large stay in the routing pool; models with an unknown window are unaffected. Off means no limit.",
     "updateNowSlow": "يستغرق وقتًا أطول من المعتاد. ستُعاد تحميل الصفحة عند الانتهاء."
   },
   "models": {
@@ -391,6 +389,9 @@
     "minReliabilityFloor": "الحد الأدنى للموثوقية",
     "minReliabilityFloorHint": "يستبعد النموذج من التوجيه عندما تنخفض نسبة نجاحه المرصودة دون هذه القيمة. 0.8 تعني 80٪. اتركه فارغًا للتعطيل — تُحفظ دائمًا النماذج ذات السجلّ القليل حتى تظل النماذج الجديدة قابلة للتجربة. لا يُفرِّغ السلسلة كاملة أبدًا.",
     "minReliabilityFloorOff": "معطّل",
+    "minContextWindow": "Minimum context window",
+    "minContextWindowHint": "Models with a smaller context window than this do not take part in routing at all — this is a global routing-pool gate, not this page's view filter below. Models with an unknown window are unaffected. Off means no limit.",
+    "minContextWindowOff": "Off",
     "providerMomentAttribution": "Attribute rate-limit failures to the provider",
     "providerMomentAttributionHint": "When on, 429s, 5xx errors, timeouts and dropped connections are treated as the provider having a bad minute: they still bench the key, but they no longer count against the model's reliability score. Off by default — leave it off to keep today's scoring.",
     "decision": "Decision",

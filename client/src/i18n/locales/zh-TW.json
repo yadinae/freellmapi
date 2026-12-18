@@ -189,8 +189,6 @@
     "injectSystemDateAlways": "始終",
     "readyOnlyModels": "只列出目前可用的模型",
     "readyOnlyModelsHelp": "載入模型清單的應用程式（例如 Open WebUI）只會看到此刻能接收請求的模型。模型一可用就會重新出現。應用程式仍可要求完整清單。",
-    "minContextWindow": "Minimum context window",
-    "minContextWindowHelp": "Only models with a context window at least this large stay in the routing pool; models with an unknown window are unaffected. Off means no limit.",
     "updateNowSlow": "耗時比平常久。完成後頁面會重新載入。"
   },
   "models": {
@@ -391,6 +389,9 @@
     "minReliabilityFloor": "最低可靠性門檻",
     "minReliabilityFloorHint": "模型實際成功率低於此值時不再參與路由。0.8 表示 80%。留空表示關閉——歷史樣本太少的模型始終保留，以便新模型仍有機會被嘗試。不會清空整條候選鏈。",
     "minReliabilityFloorOff": "關閉",
+    "minContextWindow": "最小上下文視窗",
+    "minContextWindowHint": "上下文視窗小於該值的模型完全不參與路由——這是全域路由池門檻，不是下方本頁的檢視篩選。視窗未知的模型不受影響。關閉表示不限制。",
+    "minContextWindowOff": "關閉",
     "providerMomentAttribution": "把限流失敗歸因到渠道",
     "providerMomentAttributionHint": "開啟後，429、5xx、逾時和連接中斷會被視為「渠道這一刻不行」：仍會冷卻對應的 key，但不再計入模型的可靠性評分。預設關閉——關閉即保持現有評分行為。",
     "decision": "Decision",

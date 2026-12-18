@@ -43,6 +43,10 @@ describe('routing strategy "More options" disclosure', () => {
       "t('strategies.keySelection')",
       "t('strategies.explore')",
       '<PeakHoursControls',
+      // Phase 8 fixup: the global min-context floor lives here too, next to
+      // the reliability floor — not in the settings dialog, and not next to
+      // the catalog toolbar's context buckets (those only filter this page).
+      '<MinContextWindowControl',
     ]) {
       const at = page.indexOf(marker)
       expect(at, `${marker} should be rendered`).toBeGreaterThan(0)
@@ -61,6 +65,21 @@ describe('routing strategy "More options" disclosure', () => {
     expect(page).toContain('<div className="flex flex-wrap items-center justify-between gap-3">')
     expect(page).toContain("{t('strategies.moreOptions')}")
     expect(page).toContain('<ChevronDown')
+  })
+
+  it('has the min-context floor labels in every locale', () => {
+    const control = readFileSync(path.join(here, '../components/min-context-window-control.tsx'), 'utf8')
+    for (const value of ['off', '32k', '128k', '200k', '512k', '1m']) {
+      expect(control).toContain(`<option value="${value}"`)
+    }
+    for (const key of ['minContextWindow', 'minContextWindowHint', 'minContextWindowOff']) {
+      expect(control).toContain(`t('strategies.${key}')`)
+      for (const name of locales) {
+        const dictionary = JSON.parse(readFileSync(path.join(localeDir, `${name}.json`), 'utf8'))
+        expect(typeof dictionary.strategies[key], `${name} is missing strategies.${key}`)
+          .toBe('string')
+      }
+    }
   })
 })
 

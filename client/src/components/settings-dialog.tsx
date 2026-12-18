@@ -548,17 +548,12 @@ function PreviewSection({ state }: { state: CompressionState }) {
 
 type SystemDateMode = 'off' | 'web_search' | 'always'
 
-type MinContextWindowValue = 'off' | '32k' | '128k' | '512k' | '1m'
-
-const MIN_CONTEXT_WINDOW_VALUES: ReadonlyArray<MinContextWindowValue> = ['off', '32k', '128k', '512k', '1m']
-
 function GeneralSection({ open }: { open: boolean }) {
   const { t } = useI18n()
   const { theme, setTheme } = useTheme()
   const loginItem = useDesktopLoginItem()
   const [systemDateMode, setSystemDateMode] = useState<SystemDateMode>('off')
   const [readyOnlyModels, setReadyOnlyModels] = useState(false)
-  const [minContextWindow, setMinContextWindow] = useState<MinContextWindowValue>('off')
 
   useEffect(() => {
     if (!open) return
@@ -573,13 +568,6 @@ function GeneralSection({ open }: { open: boolean }) {
     apiFetch<{ enabled: boolean }>('/api/settings/models-ready-only')
       .then(res => {
         if (!cancelled && typeof res.enabled === 'boolean') setReadyOnlyModels(res.enabled)
-      })
-      .catch(() => { /* keep default when offline/test env */ })
-    apiFetch<{ value: string }>('/api/settings/min-context-window')
-      .then(res => {
-        if (!cancelled && (MIN_CONTEXT_WINDOW_VALUES as ReadonlyArray<string>).includes(res.value)) {
-          setMinContextWindow(res.value as MinContextWindowValue)
-        }
       })
       .catch(() => { /* keep default when offline/test env */ })
     return () => { cancelled = true }
@@ -606,20 +594,6 @@ function GeneralSection({ open }: { open: boolean }) {
       body: JSON.stringify({ mode: next }),
     }).catch(() => {
       setSystemDateMode(prev)
-    })
-  }
-
-  // Min-context-window pool floor (Phase 8): the same optimistic-update /
-  // revert-on-error shape as the system-date preset above. The PUT takes
-  // effect on the next routed request — no restart — and 'off' disables it.
-  function updateMinContextWindow(next: MinContextWindowValue) {
-    const prev = minContextWindow
-    setMinContextWindow(next)
-    apiFetch<{ value: string }>('/api/settings/min-context-window', {
-      method: 'PUT',
-      body: JSON.stringify({ value: next }),
-    }).catch(() => {
-      setMinContextWindow(prev)
     })
   }
 
@@ -671,25 +645,6 @@ function GeneralSection({ open }: { open: boolean }) {
             aria-label={t('settings.readyOnlyModels')}
             checked={readyOnlyModels}
             onCheckedChange={checked => updateReadyOnlyModels(checked)}
-          />
-        )}
-      />
-      <Row
-        label={t('settings.minContextWindow')}
-        hint={t('settings.minContextWindowHelp')}
-        control={(
-          <OptionBar
-            value={minContextWindow}
-            onValueChange={updateMinContextWindow}
-            options={([
-              { value: 'off', label: t('settings.injectSystemDateOff') },
-              { value: '32k', label: '32k' },
-              { value: '128k', label: '128k' },
-              { value: '512k', label: '512k' },
-              { value: '1m', label: '1m' },
-            ] satisfies Array<{ value: MinContextWindowValue; label: string }>)}
-            ariaLabel={t('settings.minContextWindow')}
-            className="w-full grid-cols-5 sm:w-80"
           />
         )}
       />

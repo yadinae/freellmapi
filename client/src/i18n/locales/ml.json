@@ -189,8 +189,6 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "ഇപ്പോൾ പ്രവർത്തിക്കാൻ കഴിയുന്ന മോഡലുകൾ മാത്രം കാണിക്കുക",
     "readyOnlyModelsHelp": "മോഡൽ ലിസ്റ്റ് ലോഡ് ചെയ്യുന്ന ആപ്പുകൾ, ഉദാഹരണത്തിന് Open WebUI, ഇപ്പോൾ അഭ്യർത്ഥന സ്വീകരിക്കാൻ കഴിയുന്ന മോഡലുകൾ മാത്രമേ കാണൂ. ഒരു മോഡൽ തയ്യാറായാലുടൻ വീണ്ടും കാണിക്കും. ആപ്പിന് ഇപ്പോഴും പൂർണ്ണ ലിസ്റ്റ് ആവശ്യപ്പെടാം.",
-    "minContextWindow": "Minimum context window",
-    "minContextWindowHelp": "Only models with a context window at least this large stay in the routing pool; models with an unknown window are unaffected. Off means no limit.",
     "updateNowSlow": "സാധാരണയിലും കൂടുതൽ സമയമെടുക്കുന്നു. പൂർത്തിയാകുമ്പോൾ പേജ് വീണ്ടും ലോഡ് ചെയ്യും."
   },
   "models": {
@@ -391,6 +389,9 @@
     "minReliabilityFloor": "Minimum reliability floor",
     "minReliabilityFloorHint": "Drop a model from routing once its observed success rate falls below this. 0.8 means 80%. Leave blank to disable — models with too little history are always kept so new models can still be tried. Never empties the whole chain.",
     "minReliabilityFloorOff": "Disabled",
+    "minContextWindow": "Minimum context window",
+    "minContextWindowHint": "Models with a smaller context window than this do not take part in routing at all — this is a global routing-pool gate, not this page's view filter below. Models with an unknown window are unaffected. Off means no limit.",
+    "minContextWindowOff": "Off",
     "providerMomentAttribution": "Attribute rate-limit failures to the provider",
     "providerMomentAttributionHint": "When on, 429s, 5xx errors, timeouts and dropped connections are treated as the provider having a bad minute: they still bench the key, but they no longer count against the model's reliability score. Off by default — leave it off to keep today's scoring.",
     "decision": "Decision",

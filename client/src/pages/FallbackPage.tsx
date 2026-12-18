@@ -51,6 +51,7 @@ import { Tooltip } from '@/components/tooltip'
 import { PenaltyInspector } from '@/components/penalty-inspector'
 import { PeakHoursControls } from '@/components/peak-hours-controls'
 import { ReliabilityFloorControl } from '@/components/reliability-floor-control'
+import { MinContextWindowControl } from '@/components/min-context-window-control'
 import { ProviderMomentControl } from '@/components/provider-moment-control'
 import { DecisionRoutingPopover, DecisionSetupGuide } from '@/components/decision-routing-popover'
 import { ChainManager } from '@/components/chain-manager'
@@ -622,6 +623,13 @@ export default function FallbackPage() {
                   Shown in every mode; the floor pre-filters the candidate chain
                   regardless of how models are ranked. */}
               <ReliabilityFloorControl />
+              {/* Minimum context window floor (Phase 8 fixup): the global
+                  routing-pool gate, moved here from the settings dialog so it
+                  sits with the other routing knobs. Deliberately NOT next to
+                  the catalog toolbar's context buckets below — those only
+                  filter this page's rows, this one decides which models may
+                  serve a request at all. */}
+              <MinContextWindowControl />
               {/* Provider-moment failure attribution (#1347, opt-in): 429s, 5xx,
                   timeouts and transport drops steer the key without counting
                   against the model's reliability. Off by default. */}

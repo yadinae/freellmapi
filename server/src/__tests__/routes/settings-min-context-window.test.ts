@@ -56,6 +56,14 @@ describe('/api/settings/min-context-window', () => {
     expect(get.body.value).toBe('128k');
   });
 
+  it("accepts the '200k' preset (decimal 200,000) and reports it in presets", async () => {
+    const put = await request(app, 'PUT', '/api/settings/min-context-window', { value: '200k' }, token);
+    expect(put.status).toBe(200);
+    expect(put.body.value).toBe('200k');
+    expect(put.body.presets['200k']).toBe(200_000);
+    expect(getSetting(MIN_CONTEXT_WINDOW_SETTING)).toBe('200k');
+  });
+
   it('accepts preset keys case-insensitively and normalizes to lowercase', async () => {
     const put = await request(app, 'PUT', '/api/settings/min-context-window', { value: '1M' }, token);
     expect(put.status).toBe(200);

@@ -35,6 +35,12 @@ describe('minContextWindowFloor', () => {
     expect(minContextWindowFloor()).toBe(131_072);
   });
 
+  it("'200k' is the decimal 200,000, not 204,800", () => {
+    setSetting(MIN_CONTEXT_WINDOW_SETTING, '200k');
+    expect(minContextWindowFloor()).toBe(200_000);
+    expect(MIN_CONTEXT_WINDOW_PRESETS['200k']).toBe(200_000);
+  });
+
   it('treats garbage as disabled so a bad value can never empty the pool', () => {
     for (const raw of ['banana', '-1', '1.5', 'NaN', 'Infinity', '{}']) {
       setSetting(MIN_CONTEXT_WINDOW_SETTING, raw);
@@ -67,6 +73,13 @@ describe('passesContextWindowFloor', () => {
     setSetting(MIN_CONTEXT_WINDOW_SETTING, '32k');
     expect(passesContextWindowFloor(16_000)).toBe(false);
     expect(passesContextWindowFloor(32_768)).toBe(true);
+  });
+
+  it('200k floor keeps 200,000 and above, drops 199,999', () => {
+    setSetting(MIN_CONTEXT_WINDOW_SETTING, '200k');
+    expect(passesContextWindowFloor(199_999)).toBe(false);
+    expect(passesContextWindowFloor(200_000)).toBe(true);
+    expect(passesContextWindowFloor(262_144)).toBe(true);
   });
 
   it('reads through the same settings row the PUT endpoint writes', () => {

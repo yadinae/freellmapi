@@ -189,8 +189,6 @@
     "injectSystemDateAlways": "Всегда",
     "readyOnlyModels": "Показывать только модели, доступные сейчас",
     "readyOnlyModelsHelp": "Приложения, которые загружают список моделей, например Open WebUI, видят только модели, способные принять запрос прямо сейчас. Модель снова появится, как только сможет. Приложение по-прежнему может запросить полный список.",
-    "minContextWindow": "Minimum context window",
-    "minContextWindowHelp": "Only models with a context window at least this large stay in the routing pool; models with an unknown window are unaffected. Off means no limit.",
     "updateNowSlow": "Это занимает больше времени, чем обычно. Страница перезагрузится по завершении."
   },
   "models": {
@@ -391,6 +389,9 @@
     "minReliabilityFloor": "Минимальный порог надёжности",
     "minReliabilityFloorHint": "Исключает модель из маршрутизации, когда её наблюдаемая доля успешных запросов падает ниже этого значения. 0,8 означает 80 %. Оставьте пустым, чтобы отключить — модели с малой историей всегда сохраняются, чтобы новые модели продолжали пробоваться. Никогда не опустошает всю цепочку.",
     "minReliabilityFloorOff": "Отключено",
+    "minContextWindow": "Minimum context window",
+    "minContextWindowHint": "Models with a smaller context window than this do not take part in routing at all — this is a global routing-pool gate, not this page's view filter below. Models with an unknown window are unaffected. Off means no limit.",
+    "minContextWindowOff": "Off",
     "providerMomentAttribution": "Attribute rate-limit failures to the provider",
     "providerMomentAttributionHint": "When on, 429s, 5xx errors, timeouts and dropped connections are treated as the provider having a bad minute: they still bench the key, but they no longer count against the model's reliability score. Off by default — leave it off to keep today's scoring.",
     "decision": "Decision",
