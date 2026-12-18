@@ -389,7 +389,7 @@
     "minReliabilityFloor": "न्यूनतम विश्वसनीयता सीमा",
     "minReliabilityFloorHint": "जब किसी मॉडल की देखी गई सफलता दर इस मान से नीचे गिर जाए, तो उसे रूटिंग से हटा देता है। 0.8 का अर्थ 80% है। अक्षम करने के लिए खाली छोड़ें — बहुत कम इतिहास वाले मॉडल हमेशा रखे जाते हैं ताकि नए मॉडल आज़माए जा सकें। पूरी श्रृंखला कभी खाली नहीं करता।",
     "minReliabilityFloorOff": "अक्षम",
-    "minContextWindow": "Minimum context window",
+    "minContextWindow": "Minimum context window (routing pool)",
     "minContextWindowHint": "Models with a smaller context window than this do not take part in routing at all — this is a global routing-pool gate, not this page's view filter below. Models with an unknown window are unaffected. Off means no limit.",
     "minContextWindowOff": "Off",
     "providerMomentAttribution": "Attribute rate-limit failures to the provider",

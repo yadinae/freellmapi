@@ -389,7 +389,7 @@
     "minReliabilityFloor": "Seuil de fiabilité minimal",
     "minReliabilityFloorHint": "Retire un modèle du routage dès que son taux de succès observé passe sous cette valeur. 0,8 signifie 80 %. Laissez vide pour désactiver — les modèles avec trop peu d'historique sont toujours conservés afin que les nouveaux modèles puissent encore être essayés. Ne vide jamais toute la chaîne.",
     "minReliabilityFloorOff": "Désactivé",
-    "minContextWindow": "Minimum context window",
+    "minContextWindow": "Minimum context window (routing pool)",
     "minContextWindowHint": "Models with a smaller context window than this do not take part in routing at all — this is a global routing-pool gate, not this page's view filter below. Models with an unknown window are unaffected. Off means no limit.",
     "minContextWindowOff": "Off",
     "providerMomentAttribution": "Attribute rate-limit failures to the provider",

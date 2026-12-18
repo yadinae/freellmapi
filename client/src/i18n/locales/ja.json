@@ -389,7 +389,7 @@
     "minReliabilityFloor": "最低信頼性しきい値",
     "minReliabilityFloorHint": "観測された成功率がこの値を下回ったモデルをルーティングから除外します。0.8 は 80% を意味します。空欄で無効 — 履歴が少なすぎるモデルは常に保持され、新しいモデルも試行され続けます。チェーン全体が空になることはありません。",
     "minReliabilityFloorOff": "無効",
-    "minContextWindow": "Minimum context window",
+    "minContextWindow": "Minimum context window (routing pool)",
     "minContextWindowHint": "Models with a smaller context window than this do not take part in routing at all — this is a global routing-pool gate, not this page's view filter below. Models with an unknown window are unaffected. Off means no limit.",
     "minContextWindowOff": "Off",
     "providerMomentAttribution": "Attribute rate-limit failures to the provider",

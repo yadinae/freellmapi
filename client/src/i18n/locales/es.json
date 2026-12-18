@@ -389,7 +389,7 @@
     "minReliabilityFloor": "Umbral mínimo de fiabilidad",
     "minReliabilityFloorHint": "Excluye un modelo del enrutamiento cuando su tasa de éxito observada cae por debajo de este valor. 0,8 significa 80 %. Déjelo vacío para desactivarlo: los modelos con poco historial siempre se conservan para que los nuevos modelos sigan probándose. Nunca vacía toda la cadena.",
     "minReliabilityFloorOff": "Desactivado",
-    "minContextWindow": "Minimum context window",
+    "minContextWindow": "Minimum context window (routing pool)",
     "minContextWindowHint": "Models with a smaller context window than this do not take part in routing at all — this is a global routing-pool gate, not this page's view filter below. Models with an unknown window are unaffected. Off means no limit.",
     "minContextWindowOff": "Off",
     "providerMomentAttribution": "Attribute rate-limit failures to the provider",

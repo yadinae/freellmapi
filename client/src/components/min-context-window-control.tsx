@@ -12,8 +12,9 @@ import { Tooltip } from '@/components/tooltip'
 //
 // NOT the same thing as the context buckets in the catalog toolbar below:
 // those only filter which rows this page shows, while this floor decides
-// which models may serve a request at all. The hint says so explicitly so
-// the two controls never read as duplicates of each other.
+// which models may serve a request at all. The visible label says "(routing
+// pool)" so the two controls never read as duplicates of each other; the
+// tooltip below only adds the detail.
 export type MinContextWindowValue = 'off' | '32k' | '128k' | '200k' | '512k' | '1m'
 
 const MIN_CONTEXT_WINDOW_VALUES: ReadonlyArray<MinContextWindowValue> = ['off', '32k', '128k', '200k', '512k', '1m']
@@ -29,7 +30,9 @@ async function fetchFloor(): Promise<string> {
 export function MinContextWindowControl() {
   const { t } = useI18n()
   const queryClient = useQueryClient()
-  const { data } = useQuery({ queryKey: ['settings', 'min-context-window'], queryFn: fetchFloor })
+  // No retries: a failing GET must degrade to 'off' at once, not hold the
+  // strategy card in a retry loop (and not spam a down server three times).
+  const { data } = useQuery({ queryKey: ['settings', 'min-context-window'], queryFn: fetchFloor, retry: false })
   const serverValue: MinContextWindowValue =
     data != null && (MIN_CONTEXT_WINDOW_VALUES as ReadonlyArray<string>).includes(data)
       ? (data as MinContextWindowValue)
