@@ -496,7 +496,11 @@ export interface BuiltinDiscoveryRunOptions {
   /** Explicit operator trigger (dashboard/manual run): bypasses the
    *  BUILTIN_MODEL_DISCOVERY=auto gate. The scheduled pass never sets
    *  this — the gate guards unattended registration, and an explicit
-   *  trigger is oversight by definition. */
+   *  trigger is oversight by definition. It also bypasses the Phase 8
+   *  min-context pool floor (P2-4 rule: the floor constrains automatic
+   *  paths only; an explicit operator action names the model, so the
+   *  floor must not second-guess it — same as the explicit pick in
+   *  POST /api/keys/.../discovered-models). */
   explicit?: boolean;
 }
 
@@ -624,7 +628,16 @@ export async function runBuiltinModelDiscovery(
       // ADVERTISED window is below the floor never enters the pool. Unknown
       // windows (undefined) always pass, and existing rows are never touched:
       // only new imports are filtered, never anything already registered.
-      const floor = minContextWindowFloor();
+      // Rule (P2-4): the floor constrains AUTOMATIC paths only. An explicit
+      // operator trigger (options.explicit — a dashboard real run, or the
+      // key-added/healthy event the operator caused) bypasses it, matching
+      // the explicit pick in POST /api/keys/.../discovered-models, which
+      // registers named models via registerDiscoveredModels({ explicit: true })
+      // with no floor check at all: the operator named the model, so the
+      // floor must not second-guess them. A dry-run preview is never
+      // explicit (the route passes explicit: !dryRun), so it still reports
+      // what the floor would keep out.
+      const floor = options.explicit ? null : minContextWindowFloor();
       const floorFilteredIds = new Set(
         floor == null
           ? []

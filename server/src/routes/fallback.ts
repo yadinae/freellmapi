@@ -733,6 +733,17 @@ fallbackRouter.put('/', (req: Request, res: Response) => {
     });
   }
   if (activeProfileId != null) {
+    // Phase 8 rule (P2-3): an explicit operator submission bypasses the
+    // min-context pool floor — the floor constrains automatic paths only
+    // (routing, chain preview, automatic discovery import). A below-floor
+    // row the operator explicitly submits here DOES enter the chain; while
+    // the floor is on it stays invisible in the GET preview, so it can
+    // neither be seen nor removed until the floor is turned back off — at
+    // which point it reappears exactly as submitted. The PUT-preservation
+    // tests in
+    // server/src/__tests__/routes/fallback-min-context-floor.test.ts pin
+    // both halves: the hidden row survives a visible-only save, and
+    // turning the floor off brings it back.
     const fresh = entries.filter(e =>
       !viewById.has(e.modelDbId) && !hiddenById.has(e.modelDbId) && known.has(e.modelDbId));
     for (const [i, e] of fresh.entries()) {

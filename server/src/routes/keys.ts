@@ -1312,6 +1312,15 @@ keysRouter.post('/discovered-models', (req: Request, res: Response) => {
   // them): a router id is reported back, not stored (Phase 6 review P2-6).
   const routers = chat.filter(id => isRouterModelId(id));
   const registerable = chat.filter(id => !isRouterModelId(id));
+  // Phase 8 rule (P2-4): an explicit operator action bypasses the
+  // min-context pool floor — the floor constrains automatic paths only
+  // (routing, chain preview, automatic discovery import). These are models
+  // the operator ticked by name, so they register whatever window they
+  // advertise, exactly like an explicit run of POST
+  // /api/models/builtin-discovery, which runBuiltinModelDiscovery exempts
+  // when options.explicit is set. A below-floor row registered this way
+  // enters the chain but stays invisible in the preview while the floor is
+  // on (see the PUT fresh-branch note in server/src/routes/fallback.ts).
   const result = registerDiscoveredModels(db, key.platform, registerable.map(modelId => ({ modelId })), { explicit: true });
   res.json({
     platform: key.platform,

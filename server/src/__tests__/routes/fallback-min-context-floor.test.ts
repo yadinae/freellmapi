@@ -35,6 +35,8 @@ async function request(app: Express, method: string, path: string, body?: any) {
 const SMALL = 'minctx-small-8k';
 const BIG = 'minctx-big-256k';
 const UNKNOWN = 'minctx-unknown-window';
+// P2-1 boundary: exactly the 128k floor (131_072) — must be kept, not filtered.
+const EDGE = 'minctx-edge-131072';
 
 function seedFloorModels() {
   const db = getDb();
@@ -45,9 +47,10 @@ function seedFloorModels() {
   insert.run(SMALL, SMALL, 8_192);
   insert.run(BIG, BIG, 262_144);
   insert.run(UNKNOWN, UNKNOWN, null);
+  insert.run(EDGE, EDGE, 131_072);
   const maxPrio = (db.prepare('SELECT COALESCE(MAX(priority), 0) AS m FROM fallback_config').get() as { m: number }).m;
   const addToChain = db.prepare('INSERT INTO fallback_config (model_db_id, priority, enabled) VALUES (?, ?, 1)');
-  for (const [i, id] of [SMALL, BIG, UNKNOWN].entries()) {
+  for (const [i, id] of [SMALL, BIG, UNKNOWN, EDGE].entries()) {
     const row = db.prepare('SELECT id FROM models WHERE platform = ? AND model_id = ?').get('minctx-test', id) as { id: number };
     addToChain.run(row.id, maxPrio + 1 + i);
   }
@@ -73,17 +76,18 @@ describe('fallback chain preview applies the min-context-window floor (Phase 8)'
     getDb().prepare(`DELETE FROM settings WHERE key = 'active_profile_id'`).run();
   });
 
-  it('global chain: shows all three models while the floor is off', async () => {
+  it('global chain: shows all four models while the floor is off', async () => {
     const { status, body } = await request(app, 'GET', '/api/fallback');
     expect(status).toBe(200);
-    expect(chainModelIds(body).sort()).toEqual([BIG, SMALL, UNKNOWN].sort());
+    expect(chainModelIds(body).sort()).toEqual([BIG, EDGE, SMALL, UNKNOWN].sort());
   });
 
-  it('global chain: hides the below-floor model, keeps the big and unknown ones', async () => {
+  it('global chain: hides the below-floor model, keeps the big, edge and unknown ones', async () => {
     setSetting(MIN_CONTEXT_WINDOW_SETTING, '128k');
     const { status, body } = await request(app, 'GET', '/api/fallback');
     expect(status).toBe(200);
-    expect(chainModelIds(body).sort()).toEqual([BIG, UNKNOWN].sort());
+    // P2-1 boundary: the exactly-at-floor model stays visible.
+    expect(chainModelIds(body).sort()).toEqual([BIG, EDGE, UNKNOWN].sort());
   });
 
   it('global chain: restoring off brings the small model back', async () => {
@@ -100,16 +104,73 @@ describe('fallback chain preview applies the min-context-window floor (Phase 8)'
       `INSERT INTO settings (key, value) VALUES ('active_profile_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
     ).run(String(profileId));
     const add = db.prepare('INSERT INTO profile_models (profile_id, model_db_id, priority, enabled) VALUES (?, ?, ?, 1)');
-    for (const [i, id] of [SMALL, BIG, UNKNOWN].entries()) {
+    for (const [i, id] of [SMALL, BIG, UNKNOWN, EDGE].entries()) {
       const row = db.prepare('SELECT id FROM models WHERE platform = ? AND model_id = ?').get('minctx-test', id) as { id: number };
       add.run(profileId, row.id, i + 1);
     }
 
     const off = await request(app, 'GET', '/api/fallback');
-    expect(chainModelIds(off.body).sort()).toEqual([BIG, SMALL, UNKNOWN].sort());
+    expect(chainModelIds(off.body).sort()).toEqual([BIG, EDGE, SMALL, UNKNOWN].sort());
 
     setSetting(MIN_CONTEXT_WINDOW_SETTING, '128k');
     const floored = await request(app, 'GET', '/api/fallback');
-    expect(chainModelIds(floored.body).sort()).toEqual([BIG, UNKNOWN].sort());
+    // P2-1 boundary: the exactly-at-floor model stays visible here too.
+    expect(chainModelIds(floored.body).sort()).toEqual([BIG, EDGE, UNKNOWN].sort());
+  });
+
+  // P2-2: a save that only submits the rows the floor leaves visible must
+  // not delete the hidden below-floor row — the dashboard can only send
+  // what it can see, and a PUT must preserve what it cannot see. The row
+  // stays in fallback_config, enabled, and reappears when the floor is
+  // turned back off.
+  it('global chain: a PUT of only the visible rows preserves the hidden below-floor row', async () => {
+    setSetting(MIN_CONTEXT_WINDOW_SETTING, '128k');
+    const visible = (await request(app, 'GET', '/api/fallback')).body as any[];
+    const ours = visible.filter(r => r.platform === 'minctx-test');
+    expect(chainModelIds(ours).sort()).toEqual([BIG, EDGE, UNKNOWN].sort());
+    const put = await request(app, 'PUT', '/api/fallback', ours.map((r, i) => ({
+      modelDbId: r.modelDbId, priority: i + 1, enabled: true,
+    })));
+    expect(put.status).toBe(200);
+    const small = getDb().prepare(`
+      SELECT fc.enabled AS enabled FROM fallback_config fc
+        JOIN models m ON m.id = fc.model_db_id
+       WHERE m.platform = ? AND m.model_id = ?
+    `).get('minctx-test', SMALL) as { enabled: number } | undefined;
+    expect(small).toBeDefined();
+    expect(small!.enabled).toBe(1);
+    setSetting(MIN_CONTEXT_WINDOW_SETTING, 'off');
+    expect(chainModelIds((await request(app, 'GET', '/api/fallback')).body)).toContain(SMALL);
+  });
+
+  it('profile chain: a PUT of only the visible rows preserves the hidden below-floor row', async () => {
+    const db = getDb();
+    const profileId = Number(db.prepare(`INSERT INTO profiles (name) VALUES ('minctx-profile-put')`).run().lastInsertRowid);
+    db.prepare(
+      `INSERT INTO settings (key, value) VALUES ('active_profile_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    ).run(String(profileId));
+    const add = db.prepare('INSERT INTO profile_models (profile_id, model_db_id, priority, enabled) VALUES (?, ?, ?, 1)');
+    for (const [i, id] of [SMALL, BIG, UNKNOWN, EDGE].entries()) {
+      const row = db.prepare('SELECT id FROM models WHERE platform = ? AND model_id = ?').get('minctx-test', id) as { id: number };
+      add.run(profileId, row.id, i + 1);
+    }
+
+    setSetting(MIN_CONTEXT_WINDOW_SETTING, '128k');
+    const visible = (await request(app, 'GET', '/api/fallback')).body as any[];
+    const ours = visible.filter(r => r.platform === 'minctx-test');
+    expect(chainModelIds(ours).sort()).toEqual([BIG, EDGE, UNKNOWN].sort());
+    const put = await request(app, 'PUT', '/api/fallback', ours.map((r, i) => ({
+      modelDbId: r.modelDbId, priority: i + 1, enabled: true,
+    })));
+    expect(put.status).toBe(200);
+    const small = getDb().prepare(`
+      SELECT enabled FROM profile_models WHERE profile_id = ? AND model_db_id = (
+        SELECT id FROM models WHERE platform = ? AND model_id = ?
+      )
+    `).get(profileId, 'minctx-test', SMALL) as { enabled: number } | undefined;
+    expect(small).toBeDefined();
+    expect(small!.enabled).toBe(1);
+    setSetting(MIN_CONTEXT_WINDOW_SETTING, 'off');
+    expect(chainModelIds((await request(app, 'GET', '/api/fallback')).body)).toContain(SMALL);
   });
 });

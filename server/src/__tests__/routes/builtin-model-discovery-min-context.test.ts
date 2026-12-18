@@ -3,7 +3,8 @@ import type { Express } from 'express';
 import { createApp } from '../../app.js';
 import { initDb, getDb, setSetting } from '../../db/index.js';
 import { MIN_CONTEXT_WINDOW_SETTING } from '../../lib/min-context-window.js';
-import { resetBuiltinDiscoveryThrottle } from '../../services/builtin-model-discovery.js';
+import { applyProxyUrl } from '../../lib/proxy.js';
+import { resetBuiltinDiscoveryThrottle, runBuiltinModelDiscovery } from '../../services/builtin-model-discovery.js';
 import { mintDashboardToken, isGatedApiPath } from '../helpers/auth.js';
 
 // Phase 8 (B): the import-time floor — a fresh discovery candidate whose
@@ -57,13 +58,31 @@ function modelRows(platform: string) {
 const CANDIDATES = [
   { id: 'small-8k', context_length: 8_192 },
   { id: 'big-256k', context_length: 262_144 },
+  // P2-1 boundary: exactly the 128k floor (131_072) — must be kept, not filtered.
+  { id: 'edge-131072', context_length: 131_072 },
   { id: 'unknown-window' },
 ];
 
 describe('built-in discovery import-time min-context floor (Phase 8)', () => {
   let app: Express;
 
+  // Proxy setup copied verbatim from
+  // server/src/__tests__/services/builtin-model-discovery.test.ts (its
+  // beforeEach/afterEach block): this VM exports ALL_PROXY et al., and
+  // proxyFetch routes through undici's ProxyAgent instead of the global
+  // fetch stubbed here — without clearing the proxy (and resetting the
+  // cached proxy state to direct) the stubs never see the request and the
+  // tests hit the real upstreams (401s). Kept as a copy, not a shared
+  // helper, so each file stays self-contained like the other route tests.
+  const PROXY_ENV_VARS = ['ALL_PROXY', 'all_proxy', 'HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'PROXY_URL', 'NO_PROXY', 'no_proxy'] as const;
+  const savedProxyEnv = new Map<string, string>();
+
   beforeEach(() => {
+    for (const name of PROXY_ENV_VARS) {
+      if (process.env[name] !== undefined) savedProxyEnv.set(name, process.env[name]!);
+      delete process.env[name];
+    }
+    applyProxyUrl('');
     process.env.ENCRYPTION_KEY = '0'.repeat(64);
     process.env.BUILTIN_MODEL_DISCOVERY = 'manual';
     initDb(':memory:');
@@ -78,6 +97,9 @@ describe('built-in discovery import-time min-context floor (Phase 8)', () => {
     globalThis.fetch = realFetch;
     getDb().prepare('DELETE FROM settings WHERE key = ?').run(MIN_CONTEXT_WINDOW_SETTING);
     vi.restoreAllMocks();
+    for (const name of PROXY_ENV_VARS) delete process.env[name];
+    for (const [name, value] of savedProxyEnv) process.env[name] = value;
+    savedProxyEnv.clear();
   });
 
   it('dry-run reports the below-floor candidate as floor-filtered, not added', async () => {
@@ -86,28 +108,49 @@ describe('built-in discovery import-time min-context floor (Phase 8)', () => {
     stubProvider(CANDIDATES);
     const { status, body } = await post(app, BUILTIN_DISCOVERY, { platform: 'siliconflow' });
     expect(status).toBe(200);
-    expect(body).toMatchObject({ dryRun: true, platforms: 1, added: 2, floorSkipped: 1 });
-    expect(body.preview?.[0]?.wouldAdd).toEqual(['big-256k', 'unknown-window']);
+    expect(body).toMatchObject({ dryRun: true, platforms: 1, added: 3, floorSkipped: 1 });
+    // P2-1 boundary: the exactly-at-floor candidate is in wouldAdd.
+    expect(body.preview?.[0]?.wouldAdd).toEqual(['big-256k', 'edge-131072', 'unknown-window']);
     expect(body.preview?.[0]?.floorSkipped).toBe(1);
     expect(modelRows('siliconflow')).toEqual([]);
   });
 
-  it('real run registers only the candidates at or above the floor (unknown windows pass)', async () => {
+  // P2-1 boundary, automatic path: a real AUTOMATIC pass (no explicit flag)
+  // registers the exactly-at-floor candidate and keeps the below-floor one
+  // out. (The dashboard real run below is explicit and bypasses the floor
+  // by rule — see P2-4 — so the boundary registration is pinned here, on
+  // the automatic path where the floor actually binds.)
+  it('automatic real run registers the exactly-at-floor candidate, skips the below-floor one', async () => {
+    await addKey(app, 'siliconflow', 'sk-silicon');
+    setSetting(MIN_CONTEXT_WINDOW_SETTING, '128k');
+    stubProvider(CANDIDATES);
+    process.env.BUILTIN_MODEL_DISCOVERY = 'auto';
+    const result = await runBuiltinModelDiscovery(getDb(), 'siliconflow');
+    expect(result).toMatchObject({ added: 3, floorSkipped: 1 });
+    expect(modelRows('siliconflow').map(r => r.model_id)).toEqual(['big-256k', 'edge-131072', 'unknown-window']);
+  });
+
+  // P2-4 rule: an explicit operator action bypasses the floor — the floor
+  // constrains automatic paths only (routing, chain preview, automatic
+  // discovery import). A dashboard real run (dryRun: false) is explicit, so
+  // even the below-floor candidate is registered, matching the explicit
+  // pick in POST /api/keys/.../discovered-models, which never had a floor.
+  it('explicit dashboard real run bypasses the floor (below-floor candidate is registered)', async () => {
     await addKey(app, 'siliconflow', 'sk-silicon');
     setSetting(MIN_CONTEXT_WINDOW_SETTING, '128k');
     stubProvider(CANDIDATES);
     const { status, body } = await post(app, BUILTIN_DISCOVERY, { platform: 'siliconflow', dryRun: false });
     expect(status).toBe(200);
-    expect(body).toMatchObject({ added: 2, floorSkipped: 1 });
-    expect(modelRows('siliconflow').map(r => r.model_id)).toEqual(['big-256k', 'unknown-window']);
+    expect(body).toMatchObject({ added: 4, floorSkipped: 0 });
+    expect(modelRows('siliconflow').map(r => r.model_id)).toEqual(['big-256k', 'edge-131072', 'small-8k', 'unknown-window']);
   });
 
-  it('with the floor off, all three candidates are added (reverse control)', async () => {
+  it('with the floor off, all four candidates are added (reverse control)', async () => {
     await addKey(app, 'siliconflow', 'sk-silicon');
     stubProvider(CANDIDATES);
     const { status, body } = await post(app, BUILTIN_DISCOVERY, { platform: 'siliconflow', dryRun: false });
     expect(status).toBe(200);
-    expect(body).toMatchObject({ added: 3, floorSkipped: 0 });
-    expect(modelRows('siliconflow').map(r => r.model_id)).toEqual(['big-256k', 'small-8k', 'unknown-window']);
+    expect(body).toMatchObject({ added: 4, floorSkipped: 0 });
+    expect(modelRows('siliconflow').map(r => r.model_id)).toEqual(['big-256k', 'edge-131072', 'small-8k', 'unknown-window']);
   });
 });
