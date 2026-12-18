@@ -136,11 +136,13 @@ describe('built-in model discovery (#1348)', () => {
     });
 
     it('keeps Premium-window and audited-off providers out of the allowlist', () => {
-      // radeon/routeway ship enabled rows in the Premium catalog only (not yet
+      // routeway ships enabled rows in the Premium catalog only (not yet
       // aged into free); reka/navy/opencode/orcarouter/xfyun carry disabled
       // rows the audit keeps off. A free install cannot see either, so the
-      // allowlist is what keeps discovery from bypassing the gate.
-      for (const gated of ['radeon', 'routeway', 'reka', 'navy', 'opencode', 'orcarouter', 'xfyun']) {
+      // allowlist is what keeps discovery from bypassing the gate. (radeon
+      // used to sit here too; it moved to the supplement tier in Phase 9,
+      // once the pts misread was fixed — see the test below.)
+      for (const gated of ['routeway', 'reka', 'navy', 'opencode', 'orcarouter', 'xfyun']) {
         expect(BUILTIN_DISCOVERY_PLATFORMS).not.toContain(gated);
         expect(builtinDiscoveryEligibility(getDb(), gated).eligible).toBe(false);
       }
@@ -159,23 +161,28 @@ describe('built-in model discovery (#1348)', () => {
         catalogModel('modelscope', 'Qwen/Qwen3-8B'),
         catalogModel('nvidia', 'nvidia/llama-3.1-nemotron-70b-instruct'),
         catalogModel('cloudflare', '@cf/meta/llama-3.3-70b-instruct-fp8-fast'),
+        catalogModel('radeon', 'DeepSeek-V4-Flash'),
         catalogModel('siliconflow', 'Qwen/Qwen3-8B', false),
       ]));
       const db = getDb();
-      expect(BUILTIN_DISCOVERY_SUPPLEMENT_PLATFORMS).toEqual(['modelscope', 'nvidia', 'openrouter', 'cloudflare', 'kilo']);
+      expect(BUILTIN_DISCOVERY_SUPPLEMENT_PLATFORMS).toEqual(['modelscope', 'nvidia', 'openrouter', 'cloudflare', 'kilo', 'radeon']);
       expect(builtinDiscoveryEligibility(db, 'modelscope')).toMatchObject({ eligible: true, strategy: 'openai-compat' });
       expect(builtinDiscoveryEligibility(db, 'nvidia')).toMatchObject({ eligible: true, strategy: 'openai-compat' });
       expect(builtinDiscoveryEligibility(db, 'openrouter')).toMatchObject({ eligible: true, strategy: 'openai-compat' });
       expect(builtinDiscoveryEligibility(db, 'kilo')).toMatchObject({ eligible: true, strategy: 'openai-compat' });
+      expect(builtinDiscoveryEligibility(db, 'radeon')).toMatchObject({ eligible: true, strategy: 'openai-compat' });
       expect(builtinDiscoveryEligibility(db, 'cloudflare')).toMatchObject({ eligible: true, strategy: 'cloudflare' });
       // Tier 1 is unchanged: a catalog-managed tier-1 platform is off limits.
       expect(builtinDiscoveryEligibility(db, 'siliconflow')).toMatchObject({ eligible: false, reason: 'catalog_managed' });
     });
 
-    it('keeps radeon out until the pts misread is fixed (Phase 6 defers it)', () => {
+    // Phase 9: radeon joined the supplement tier once the pts misread was
+    // fixed — the feed carries only 2 radeon models while the live roster
+    // serves 16, so discovery is the sanctioned gap-filler here.
+    it('admits radeon to the supplement tier now the pts misread is fixed', () => {
       expect(BUILTIN_DISCOVERY_PLATFORMS).not.toContain('radeon');
-      expect(BUILTIN_DISCOVERY_SUPPLEMENT_PLATFORMS).not.toContain('radeon');
-      expect(builtinDiscoveryEligibility(getDb(), 'radeon')).toMatchObject({ eligible: false, reason: 'not_allowlisted' });
+      expect(BUILTIN_DISCOVERY_SUPPLEMENT_PLATFORMS).toContain('radeon');
+      expect(builtinDiscoveryEligibility(getDb(), 'radeon')).toMatchObject({ eligible: true, strategy: 'openai-compat' });
     });
 
     it('honors a names-only managedPlatforms entry (Premium window, no rows in this tier)', () => {
@@ -258,6 +265,43 @@ describe('built-in model discovery (#1348)', () => {
       expect(nonChat).toBe(3);
       expect(router).toBe(3);
       expect(paid).toBe(1);
+    });
+
+    // Phase 9: the live radeon roster, shaped as the endpoint serves it
+    // (pts pricing, decision outputs on Clef/d3/d3-flash). Before the pts
+    // fix this parsed as 15 paid / 1 non-chat / 0 accepted; now the 12 chat
+    // models are accepted, the embedding model is non-chat, and the 3
+    // decision endpoints are routers — none is judged paid.
+    it('accepts the 12 radeon chat models and keeps the 4 non-chat ones out', () => {
+      const roster = (id: string, output: string[], prompt: string, completion: string, context: number) =>
+        ({ id, output, context_length: context, pricing: { prompt, completion } });
+      const models = parseModelCatalog({ data: [
+        roster('Clef', ['decision'], '3.5e-8', '0', 0),
+        roster('d3', ['decision'], '3.5e-8', '0', 0),
+        roster('d3-flash', ['decision'], '3.5e-8', '0', 0),
+        roster('DeepSeek-V4.1-Flash', ['text'], '2.8e-7', '5.6e-7', 1048576),
+        roster('DeepSeek-V4-Flash', ['text'], '1.4e-7', '2.8e-7', 1048576),
+        roster('Gemma-4-31B-IT', ['text'], '3.5e-8', '7e-8', 262144),
+        roster('GLM-5.3-Flash', ['text'], '1.4e-7', '2.8e-7', 262144),
+        roster('Hy4-flash', ['text'], '1.4e-7', '2.8e-7', 1048320),
+        roster('MiMo-V2.6-Flash', ['text'], '1.4e-7', '2.8e-7', 1048576),
+        roster('MiniCPM5-2B', ['text'], '3.5e-8', '7e-8', 131072),
+        roster('MiniCPM-V-4.7-1B', ['text'], '3.5e-8', '7e-8', 200000),
+        roster('MiniCPM-V-4.7-35B-A3B', ['text'], '3.5e-8', '7e-8', 262144),
+        roster('Qwen3.8-27B', ['text'], '3.5e-8', '7e-8', 262144),
+        roster('Qwen3.8-Flash-Next', ['text'], '3.666e-8', '7.333e-8', 262144),
+        roster('Qwen3-Embedding-8B', ['text'], '3.5e-8', '0', 0),
+        roster('Qwen4-35B-A3B', ['text'], '3.5e-8', '7e-8', 1048576),
+      ] }, 'radeon');
+      const { accepted, nonChat, paid, router } = autoRegistrable(models, 'radeon');
+      expect(accepted.map(m => m.id)).toEqual([
+        'DeepSeek-V4-Flash', 'DeepSeek-V4.1-Flash', 'Gemma-4-31B-IT', 'GLM-5.3-Flash',
+        'Hy4-flash', 'MiMo-V2.6-Flash', 'MiniCPM-V-4.7-1B',
+        'MiniCPM-V-4.7-35B-A3B', 'MiniCPM5-2B', 'Qwen3.8-27B', 'Qwen3.8-Flash-Next', 'Qwen4-35B-A3B',
+      ]);
+      expect(nonChat).toBe(1);
+      expect(router).toBe(3);
+      expect(paid).toBe(0);
     });
   });
 

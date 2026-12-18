@@ -497,7 +497,8 @@ export const DISCOVERED_MODEL_SOURCE = 'discovered';
  * Platforms where built-in discovery supplements the catalog (Phase 6).
  * The signed feed's coverage here is thin by design (dry-run 2026-12-17:
  * kilo 7, modelscope 11, nvidia 12, openrouter 7, cloudflare 16, puter 0
- * feed rows), so discovery fills the gap instead of replacing the feed.
+ * feed rows; radeon 2, added Phase 9), so discovery fills the gap instead
+ * of replacing the feed.
  * Two rules follow from that, both owned by this file:
  *  - the catalog still adopts any discovered row it later lists (below),
  *    so feed rows always win on a collision;
@@ -514,8 +515,14 @@ export const DISCOVERED_MODEL_SOURCE = 'discovered';
  * only in a static pinned map — nothing to discover from.
  */
 export const BUILTIN_DISCOVERY_SUPPLEMENT_PLATFORMS: readonly string[] = [
-  'modelscope', 'nvidia', 'openrouter', 'cloudflare', 'kilo',
+  'modelscope', 'nvidia', 'openrouter', 'cloudflare', 'kilo', 'radeon',
 ];
+// Note: 'radeon' joined the supplement tier in Phase 9, once the pts misread
+// was fixed (model-discovery.ts POINTS_PRICED_PLATFORMS): the signed feed
+// carries only 2 radeon models while the live roster serves 16, and the old
+// USD reading of pts prices kept all 16 out of automatic discovery. The
+// supplement exemption keeps the discovered rows alive across catalog syncs,
+// same as the other thin-feed platforms above.
 
 /** Every platform a catalog document manages: any row in any registry, plus
  *  the names-only managedPlatforms list. */

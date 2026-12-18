@@ -51,11 +51,14 @@ export interface DiscoveredModel {
   contextWindow?: number;
   /** Human-readable price hint ("free", "$1.25/M in $2/M out") when the
    *  upstream ships one. Token prices are normalized to USD per MILLION
-   *  tokens (#685); request/image charges retain their per-unit prices. */
+   *  tokens (#685); request/image charges retain their per-unit prices.
+   *  Points-priced platforms (POINTS_PRICED_PLATFORMS) keep their own unit
+   *  instead: "0.14 pts/M in" is points, never dollars. */
   priceNote?: string;
   /** True when every price component the upstream advertises is zero, or it
-   *  plainly says "free". Set only alongside priceNote, and the only thing the
-   *  picker badges green — the note itself is never pattern-matched. */
+   *  plainly says "free", or the platform prices in points (pts aren't
+   *  money). Set only alongside priceNote, and the only thing the picker
+   *  badges green — the note itself is never pattern-matched. */
   isFree?: boolean;
   /** True when the upstream advertises image input (modalities/vision). */
   vision?: boolean;
@@ -185,6 +188,25 @@ function formatUsd(value: number): string {
   return `$${Number(value.toFixed(4))}`;
 }
 
+/** The same tidy figure in points (pts), for points-priced platforms. */
+function formatPts(value: number): string {
+  return `${Number(value.toFixed(4))}`;
+}
+
+/**
+ * Platforms whose /models prices are denominated in points (pts), not USD.
+ * AMD's TokenFactory meters usage in points — "Points aren't money and are
+ * separate from your credits"
+ * (https://amd-aim.github.io/radeon-cloud-docs/models/overview/, Usage rates).
+ * A radeon prompt price of 1.4e-7 is 0.14 pts per million tokens, not $0.14 —
+ * reading it as USD judged every radeon model paid and kept all 16 out of
+ * automatic discovery (Phase 5 probe: 15 paid / 1 non-chat / 0 accepted).
+ * Port of OpenLLM #305's points-based pricing exemption: on these platforms
+ * a pts rate is never evidence of a paid model. The note keeps the pts unit
+ * spelled out, so it can never be read as a USD price.
+ */
+export const POINTS_PRICED_PLATFORMS: ReadonlySet<string> = new Set(['radeon']);
+
 function capNote(note: string): string {
   return note.length > MAX_PRICE_NOTE_LENGTH
     ? `${note.slice(0, MAX_PRICE_NOTE_LENGTH - 1).trimEnd()}…`
@@ -193,8 +215,10 @@ function capNote(note: string): string {
 
 /** Price hint out of OpenRouter-style `pricing: { prompt, completion }` or a
  *  plain `price: "free"` string, plus the free/not-free verdict the picker
- *  badges on. Anything unrecognizable is left alone — no chip at all. */
-function priceHintOf(record: Record<string, unknown>): { note: string; isFree: boolean } | undefined {
+ *  badges on. Anything unrecognizable is left alone — no chip at all.
+ *  `platform` matters only for points-priced platforms (see
+ *  POINTS_PRICED_PLATFORMS): their numbers are pts, not USD. */
+function priceHintOf(record: Record<string, unknown>, platform?: string): { note: string; isFree: boolean } | undefined {
   let hasFreePrice = false;
   let hasUnknownPrice = false;
   for (const key of PRICE_KEYS) {
@@ -210,6 +234,19 @@ function priceHintOf(record: Record<string, unknown>): { note: string; isFree: b
     const pricing = asRecord(value);
     if (!pricing) {
       if (value !== undefined) hasUnknownPrice = true;
+      continue;
+    }
+    // Points-priced platforms: the numbers are pts per token, not USD, so
+    // they are never evidence of a paid model. Report the pts rate with its
+    // unit and judge free; no usable pts figures is unknown, not free.
+    if (platform !== undefined && POINTS_PRICED_PLATFORMS.has(platform)) {
+      const promptPts = perMillionTokens(pricing.prompt);
+      const completionPts = perMillionTokens(pricing.completion);
+      const ptsParts: string[] = [];
+      if (promptPts) ptsParts.push(`${formatPts(promptPts)} pts/M in`);
+      if (completionPts) ptsParts.push(`${formatPts(completionPts)} pts/M out`);
+      if (ptsParts.length > 0) return { note: capNote(ptsParts.join(' ')), isFree: true };
+      hasUnknownPrice = true;
       continue;
     }
     const prompt = perMillionTokens(pricing.prompt);
@@ -434,7 +471,21 @@ function kindFromMetadata(record: Record<string, unknown>): DiscoveredModelKind 
   return undefined;
 }
 
-function toDiscovered(entry: unknown): DiscoveredModel | null {
+/** True when the upstream says this model outputs decisions, not text
+ *  (AMD's Clef/d3/d3-flash: `output: ["decision"]`, answered by
+ *  POST /v1/systemone with probabilities, not /v1/chat/completions).
+ *  A decision endpoint is a router for discovery purposes — it decides
+ *  rather than answering as an ordinary chat model — so the automatic pass
+ *  skips it while the dashboard Fetch flow still lists it for an explicit
+ *  pick. Checked on the metadata, never on the id: no model is hardcoded. */
+function isDecisionOutput(record: Record<string, unknown>): boolean {
+  const output = record['output'];
+  if (!Array.isArray(output)) return false;
+  const values = output.map(v => String(v).toLowerCase());
+  return values.includes('decision') && !values.includes('text');
+}
+
+function toDiscovered(entry: unknown, platform?: string): DiscoveredModel | null {
   if (typeof entry === 'string') {
     const id = entry.trim();
     if (!id) return null;
@@ -459,7 +510,7 @@ function toDiscovered(entry: unknown): DiscoveredModel | null {
   // them, so a minimal `{ data: [{ id }] }` envelope keeps an identical shape.
   const contextWindow = firstNumber(record, CONTEXT_KEYS);
   if (contextWindow !== undefined) model.contextWindow = contextWindow;
-  const price = priceHintOf(record);
+  const price = priceHintOf(record, platform);
   if (price !== undefined) {
     model.priceNote = price.note;
     model.isFree = price.isFree;
@@ -474,7 +525,7 @@ function toDiscovered(entry: unknown): DiscoveredModel | null {
   // model has no kind marker, so it still stays a chat model that sees (#1051).
   const kind = kindFromMetadata(record) ?? classifyModelId(id);
   if (kind !== undefined) model.kind = kind;
-  if (isRouterModelId(id)) model.router = true;
+  if (isRouterModelId(id) || isDecisionOutput(record)) model.router = true;
   return model;
 }
 
@@ -488,15 +539,18 @@ export function hasModelList(payload: unknown): boolean {
 /**
  * Model ids out of any /models envelope we recognize, deduped, sorted and
  * capped. Returns an empty list for a payload with no list in it — the caller
- * decides whether that's an error worth surfacing.
+ * decides whether that's an error worth surfacing. `platform` is forwarded
+ * to price parsing only (points-priced platforms, see
+ * POINTS_PRICED_PLATFORMS); a names-only payload carries no pricing, so the
+ * Cloudflare search path leaves it out.
  */
-export function parseModelCatalog(payload: unknown): DiscoveredModel[] {
+export function parseModelCatalog(payload: unknown, platform?: string): DiscoveredModel[] {
   const entries = findModelArray(payload);
   if (!entries) return [];
 
   const byId = new Map<string, DiscoveredModel>();
   for (const entry of entries) {
-    const model = toDiscovered(entry);
+    const model = toDiscovered(entry, platform);
     if (!model || model.id.length > MAX_MODEL_ID_LENGTH) continue;
     if (!byId.has(model.id)) byId.set(model.id, model);
   }
@@ -635,7 +689,7 @@ export async function discoverProviderModels(
   if (!hasModelList(payload)) {
     throw new ModelDiscoveryError(502, `${label}/models did not return a model list in a format this gateway understands.`);
   }
-  return parseModelCatalog(payload);
+  return parseModelCatalog(payload, provider.platform);
 }
 
 /** Output cap on the probe request. Exported so the test can assert the floor

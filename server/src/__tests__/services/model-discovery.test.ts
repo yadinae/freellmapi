@@ -517,3 +517,58 @@ describe('router endpoints flagged on the discovered model (Phase 6)', () => {
     ]);
   });
 });
+
+describe('points-priced platforms and decision outputs (Phase 9)', () => {
+  // Radeon prices in points (pts), not USD — AMD TokenFactory docs: "Points
+  // aren't money". The live roster's 1.4e-7 is 0.14 pts/M tokens; reading it
+  // as $0.14/M judged every radeon model paid (Phase 5 probe: 15 paid /
+  // 1 non-chat / 0 accepted). Port of OpenLLM #305's points exemption.
+  it('reads a radeon pts rate as points and free, never as dollars', () => {
+    const [m] = parseModelCatalog({
+      data: [{
+        id: 'DeepSeek-V4-Flash',
+        context_length: 1048576,
+        output: ['text'],
+        pricing: { prompt: '1.4e-7', completion: '2.8e-7', input_cache_read: '2.8e-9' },
+      }],
+    }, 'radeon');
+    expect(m).toEqual({
+      id: 'DeepSeek-V4-Flash',
+      ownedBy: null,
+      contextWindow: 1048576,
+      priceNote: '0.14 pts/M in 0.28 pts/M out',
+      isFree: true,
+    });
+  });
+
+  it('still reads the same numbers as USD without a platform', () => {
+    const [m] = parseModelCatalog({
+      data: [{
+        id: 'DeepSeek-V4-Flash',
+        pricing: { prompt: '1.4e-7', completion: '2.8e-7' },
+      }],
+    });
+    expect(m.priceNote).toBe('$0.14/M in $0.28/M out');
+    expect(m.isFree).toBe(false);
+  });
+
+  it('leaves a radeon model with no usable pts figures unknown, not free', () => {
+    const [m] = parseModelCatalog({
+      data: [{ id: 'no-price', pricing: {} }],
+    }, 'radeon');
+    expect(m).toEqual({ id: 'no-price', ownedBy: null });
+  });
+
+  // AMD's Clef/d3/d3-flash answer POST /v1/systemone with probabilities, not
+  // /v1/chat/completions — their roster rows carry output ["decision"].
+  it('flags a decision-output record as a router, not a chat model', () => {
+    const [decision] = parseModelCatalog({
+      data: [{ id: 'Clef', output: ['decision'], pricing: { prompt: '3.5e-8', completion: '0' } }],
+    }, 'radeon');
+    expect(decision.router).toBe(true);
+    const [chat] = parseModelCatalog({
+      data: [{ id: 'DeepSeek-V4-Flash', output: ['text'], pricing: { prompt: '1.4e-7', completion: '2.8e-7' } }],
+    }, 'radeon');
+    expect(chat.router).toBeUndefined();
+  });
+});
