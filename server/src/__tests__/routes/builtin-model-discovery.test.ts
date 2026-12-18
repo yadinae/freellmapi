@@ -133,8 +133,11 @@ describe('built-in provider model discovery routes (#1348)', () => {
     expect(mock).not.toHaveBeenCalled();
   });
 
+  // Phase 9: radeon used to be the Premium-gated example here; it moved to
+  // the supplement tier once the pts misread was fixed, so routeway (still
+  // Premium-gated) is the example now.
   it('refuses a Premium-gated provider (catalog rows not yet free) without calling it', async () => {
-    const key = await addKey(app, 'radeon');
+    const key = await addKey(app, 'routeway');
     const mock = stubProvider(['x']);
     const { status } = await post(app, DISCOVER, { keyId: key.id });
     expect(status).toBe(400);
@@ -246,9 +249,9 @@ describe('built-in provider model discovery routes (#1348)', () => {
   });
 
   it('POST /builtin-discovery refuses an ineligible platform without fetching', async () => {
-    await addKey(app, 'radeon');
+    await addKey(app, 'routeway');
     const mock = stubProvider(['x']);
-    const { status, body } = await post(app, BUILTIN_DISCOVERY, { platform: 'radeon' });
+    const { status, body } = await post(app, BUILTIN_DISCOVERY, { platform: 'routeway' });
     expect(status).toBe(400);
     expect(body.error.message).toMatch(/come from the catalog/);
     expect(mock).not.toHaveBeenCalled();
