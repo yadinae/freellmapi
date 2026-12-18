@@ -261,9 +261,13 @@ function priceHintOf(record: Record<string, unknown>, platform?: string): { note
       if (imagePts) ptsParts.push(`${formatPts(imagePts)} pts/image`);
       if (ptsParts.length > 0) return { note: capNote(ptsParts.join(' ')), isFree: true };
       // Mirror the USD branch: every advertised component explicitly zero
-      // is free, not unknown. (A null component is not a zero — same rule.)
+      // is free, not unknown — but record the verdict and let the final
+      // hasFreePrice && !hasUnknownPrice decide, so a numeric/boolean
+      // `price` key on the same record can still veto it (review round 2
+      // P3-1). (A null component is not a zero — same rule.)
       if (promptPts === 0 && completionPts === 0 && Object.values(pricing).every(raw => priceValue(raw) === 0)) {
-        return { note: 'free', isFree: true };
+        hasFreePrice = true;
+        continue;
       }
       hasUnknownPrice = true;
       continue;
@@ -500,14 +504,26 @@ function kindFromMetadata(record: Record<string, unknown>): DiscoveredModelKind 
  *  Both shapes are read: a top-level `output` array (what the live radeon
  *  roster carries) and `architecture.output_modalities` (what AMD's API
  *  docs describe). The live roster carries both with identical values;
- *  reading both means the detector works on either shape alone.
+ *  reading both means the detector works on either shape alone. The
+ *  shapes are judged SEPARATELY and OR-ed: if either shape alone says
+ *  decision-without-text, the model is a router — a disagreement errs
+ *  toward router, because a wrong "chat" verdict is worse than a wrong
+ *  "router" verdict (same principle as isRouterModelId's comment).
+ *  (kindFromOutput merges the shapes instead, where the text veto is the
+ *  correct conservative direction — a wrong media verdict would hide a
+ *  working chat model. The two detectors disagree on purpose.)
  *  Known limitation: MinerU2.5-Pro (POST /v1/ocr) carries no metadata
  *  signal at all in the roster — if AMD ever lists it, it needs an id
  *  guard. Bare-string entries carry no metadata either, so the decision
  *  signal cannot travel in them. */
 function isDecisionOutput(record: Record<string, unknown>): boolean {
-  const values = outputModalities(record);
-  return values.includes('decision') && !values.includes('text');
+  // Each shape judged on its own, OR-ed (see the comment above).
+  for (const raw of [record['output'], asRecord(record['architecture'])?.['output_modalities']]) {
+    if (!Array.isArray(raw)) continue;
+    const values = raw.map(v => String(v).toLowerCase());
+    if (values.includes('decision') && !values.includes('text')) return true;
+  }
+  return false;
 }
 
 /** Output modalities from either shape the upstream sends: a top-level

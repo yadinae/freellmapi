@@ -618,4 +618,24 @@ describe('points-priced platforms and decision outputs (Phase 9)', () => {
     expect(m.priceNote).toBe('0.14 pts/M in 0.28 pts/M out 0.5 pts/re…');
     expect(m.isFree).toBe(true);
   });
+
+  it('lets an unknown price veto a zero-pts free verdict, like the USD branch (review round 2 P3-1)', () => {
+    const [pts] = parseModelCatalog({
+      data: [{ id: 'zero-plus-unknown', price: 123, pricing: { prompt: '0', completion: '0' } }],
+    }, 'radeon');
+    const [usd] = parseModelCatalog({
+      data: [{ id: 'zero-plus-unknown', price: 123, pricing: { prompt: '0', completion: '0' } }],
+    });
+    expect(pts.priceNote).toBeUndefined();
+    expect(pts.isFree).toBeUndefined();
+    expect(usd.priceNote).toBeUndefined();
+    expect(usd.isFree).toBeUndefined();
+  });
+
+  it('errs toward router when the two output shapes disagree (review round 2 P3-2)', () => {
+    const [m] = parseModelCatalog({
+      data: [{ id: 'split-brain', output: ['text'], architecture: { output_modalities: ['decision'] } }],
+    }, 'radeon');
+    expect(m.router).toBe(true);
+  });
 });
