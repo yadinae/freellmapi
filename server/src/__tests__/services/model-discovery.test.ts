@@ -561,14 +561,61 @@ describe('points-priced platforms and decision outputs (Phase 9)', () => {
 
   // AMD's Clef/d3/d3-flash answer POST /v1/systemone with probabilities, not
   // /v1/chat/completions — their roster rows carry output ["decision"].
+  // The live roster carries the signal twice (top-level `output` and
+  // `architecture.output_modalities`, identical values); the docs page
+  // describes only the architecture shape, so both are pinned here.
   it('flags a decision-output record as a router, not a chat model', () => {
-    const [decision] = parseModelCatalog({
+    const [topLevel] = parseModelCatalog({
       data: [{ id: 'Clef', output: ['decision'], pricing: { prompt: '3.5e-8', completion: '0' } }],
     }, 'radeon');
-    expect(decision.router).toBe(true);
+    expect(topLevel.router).toBe(true);
+    const [archShape] = parseModelCatalog({
+      data: [{
+        id: 'd3',
+        architecture: { input_modalities: ['text', 'image'], output_modalities: ['decision'] },
+        pricing: { prompt: '3.5e-8', completion: '0' },
+      }],
+    }, 'radeon');
+    expect(archShape.router).toBe(true);
     const [chat] = parseModelCatalog({
       data: [{ id: 'DeepSeek-V4-Flash', output: ['text'], pricing: { prompt: '1.4e-7', completion: '2.8e-7' } }],
     }, 'radeon');
     expect(chat.router).toBeUndefined();
+  });
+
+  it('reads an audio-only output as an audio kind, not a chat model', () => {
+    const [m] = parseModelCatalog({
+      data: [{
+        id: 'OmniVoice',
+        architecture: { input_modalities: ['text'], output_modalities: ['audio'] },
+        pricing: { prompt: '3.5e-8', completion: '0' },
+      }],
+    }, 'radeon');
+    expect(m.kind).toBe('audio');
+  });
+
+  it('treats a numeric string price on a points-priced platform as pts, free', () => {
+    const [m] = parseModelCatalog({
+      data: [{ id: 'str-price', price: '0.14' }],
+    }, 'radeon');
+    expect(m.priceNote).toBe('0.14 pts');
+    expect(m.isFree).toBe(true);
+  });
+
+  it('calls explicit-zero pts prices free, like the USD branch', () => {
+    const [m] = parseModelCatalog({
+      data: [{ id: 'zero-pts', pricing: { prompt: '0', completion: '0' } }],
+    }, 'radeon');
+    expect(m.priceNote).toBe('free');
+    expect(m.isFree).toBe(true);
+  });
+
+  it('keeps pts request/image charges in the note, in pts', () => {
+    const [m] = parseModelCatalog({
+      data: [{ id: 'per-request-pts', pricing: { prompt: '1.4e-7', completion: '2.8e-7', request: '0.5' } }],
+    }, 'radeon');
+    // Capped at 40 chars like every other price note (see the #685 cap test).
+    expect(m.priceNote).toBe('0.14 pts/M in 0.28 pts/M out 0.5 pts/re…');
+    expect(m.isFree).toBe(true);
   });
 });

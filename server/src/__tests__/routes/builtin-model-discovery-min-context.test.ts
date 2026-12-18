@@ -161,3 +161,96 @@ describe('built-in discovery import-time min-context floor (Phase 8)', () => {
     expect(modelRows('siliconflow').map(r => r.model_id)).toEqual(['big-256k', 'edge-131072', 'small-8k', 'unknown-window']);
   });
 });
+
+describe('radeon roster at the live 200k floor (Phase 9)', () => {
+  let app: Express;
+
+  const PROXY_ENV_VARS = ['ALL_PROXY', 'all_proxy', 'HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'PROXY_URL'] as const;
+  const savedProxyEnv = new Map<string, string>();
+
+  beforeEach(() => {
+    for (const name of PROXY_ENV_VARS) {
+      if (process.env[name] !== undefined) savedProxyEnv.set(name, process.env[name]!);
+      delete process.env[name];
+    }
+    applyProxyUrl('');
+    process.env.ENCRYPTION_KEY = '0'.repeat(64);
+    process.env.BUILTIN_MODEL_DISCOVERY = 'manual';
+    initDb(':memory:');
+    getDb().prepare(`DELETE FROM settings WHERE key = 'active_profile_id'`).run();
+    resetBuiltinDiscoveryThrottle();
+    app = createApp();
+    dashToken = mintDashboardToken();
+  });
+
+  afterEach(() => {
+    delete process.env.BUILTIN_MODEL_DISCOVERY;
+    globalThis.fetch = realFetch;
+    getDb().prepare('DELETE FROM settings WHERE key = ?').run(MIN_CONTEXT_WINDOW_SETTING);
+    vi.restoreAllMocks();
+    for (const name of PROXY_ENV_VARS) delete process.env[name];
+    for (const [name, value] of savedProxyEnv) process.env[name] = value;
+    savedProxyEnv.clear();
+  });
+
+  // The live radeon roster as served (see the service test for the full
+  // shape note): 12 chat models, 1 embedding, 3 decision endpoints.
+  // At the live 200k floor, MiniCPM5-2B (131072) is the only chat model the
+  // floor keeps out — and only on automatic paths; an explicit run admits it.
+  const RADEON_ROSTER = [
+    { id: 'Clef', output: ['decision'], context_length: 0, pricing: { prompt: '3.5e-8', completion: '0' } },
+    { id: 'd3', output: ['decision'], context_length: 0, pricing: { prompt: '3.5e-8', completion: '0' } },
+    { id: 'd3-flash', output: ['decision'], context_length: 0, pricing: { prompt: '3.5e-8', completion: '0' } },
+    { id: 'DeepSeek-V4.1-Flash', output: ['text'], context_length: 1048576, pricing: { prompt: '2.8e-7', completion: '5.6e-7' } },
+    { id: 'DeepSeek-V4-Flash', output: ['text'], context_length: 1048576, pricing: { prompt: '1.4e-7', completion: '2.8e-7' } },
+    { id: 'Gemma-4-31B-IT', output: ['text'], context_length: 262144, pricing: { prompt: '3.5e-8', completion: '7e-8' } },
+    { id: 'GLM-5.3-Flash', output: ['text'], context_length: 262144, pricing: { prompt: '1.4e-7', completion: '2.8e-7' } },
+    { id: 'Hy4-flash', output: ['text'], context_length: 1048320, pricing: { prompt: '1.4e-7', completion: '2.8e-7' } },
+    { id: 'MiMo-V2.6-Flash', output: ['text'], context_length: 1048576, pricing: { prompt: '1.4e-7', completion: '2.8e-7' } },
+    { id: 'MiniCPM5-2B', output: ['text'], context_length: 131072, pricing: { prompt: '3.5e-8', completion: '7e-8' } },
+    { id: 'MiniCPM-V-4.7-1B', output: ['text'], context_length: 200000, pricing: { prompt: '3.5e-8', completion: '7e-8' } },
+    { id: 'MiniCPM-V-4.7-35B-A3B', output: ['text'], context_length: 262144, pricing: { prompt: '3.5e-8', completion: '7e-8' } },
+    { id: 'Qwen3.8-27B', output: ['text'], context_length: 262144, pricing: { prompt: '3.5e-8', completion: '7e-8' } },
+    { id: 'Qwen3.8-Flash-Next', output: ['text'], context_length: 262144, pricing: { prompt: '3.666e-8', completion: '7.333e-8' } },
+    { id: 'Qwen3-Embedding-8B', output: ['embedding'], context_length: 0, pricing: { prompt: '3.5e-8', completion: '0' } },
+    { id: 'Qwen4-35B-A3B', output: ['text'], context_length: 1048576, pricing: { prompt: '3.5e-8', completion: '7e-8' } },
+  ];
+
+  function stubRadeonRoster() {
+    const mock = vi.fn(async () => new Response(
+      JSON.stringify({ object: 'list', data: RADEON_ROSTER }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    ));
+    globalThis.fetch = mock as any;
+    return mock;
+  }
+
+  it('dry-run at floor 200k: wouldAdd 11, floorSkipped 1 (MiniCPM5-2B), paid 0', async () => {
+    await addKey(app, 'radeon', 'sk-radeon');
+    setSetting(MIN_CONTEXT_WINDOW_SETTING, '200k');
+    stubRadeonRoster();
+    const { status, body } = await post(app, BUILTIN_DISCOVERY, { platform: 'radeon' });
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ dryRun: true, platforms: 1, added: 11, floorSkipped: 1, paidSkipped: 0, nonChatSkipped: 1, routerSkipped: 3 });
+    expect(body.preview?.[0]?.wouldAdd).not.toContain('MiniCPM5-2B');
+    expect(body.preview?.[0]?.wouldAdd).toHaveLength(11);
+    expect(modelRows('radeon')).toEqual([]);
+  });
+
+  it('automatic real run at floor 200k skips MiniCPM5-2B; explicit run admits it', async () => {
+    await addKey(app, 'radeon', 'sk-radeon');
+    setSetting(MIN_CONTEXT_WINDOW_SETTING, '200k');
+    stubRadeonRoster();
+    process.env.BUILTIN_MODEL_DISCOVERY = 'auto';
+    const auto = await runBuiltinModelDiscovery(getDb(), 'radeon');
+    expect(auto).toMatchObject({ added: 11, floorSkipped: 1 });
+    expect(modelRows('radeon').map(r => r.model_id)).not.toContain('MiniCPM5-2B');
+    // Explicit dashboard run bypasses the floor (P2-4 rule) and admits it.
+    stubRadeonRoster();
+    const { status, body } = await post(app, BUILTIN_DISCOVERY, { platform: 'radeon', dryRun: false });
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ added: 1, floorSkipped: 0 });
+    expect(modelRows('radeon').map(r => r.model_id)).toContain('MiniCPM5-2B');
+    expect(modelRows('radeon')).toHaveLength(12);
+  });
+});

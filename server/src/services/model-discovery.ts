@@ -229,6 +229,14 @@ function priceHintOf(record: Record<string, unknown>, platform?: string): { note
       // Only the literal word counts as free — never a pattern over the note,
       // which is how "$10/M in" ends up painted green.
       if (text.toLowerCase() === 'free') { hasFreePrice = true; continue; }
+      // A numeric string price on a points-priced platform is pts, not USD
+      // (same exemption as the pricing object below, review round 2 P3-1).
+      // A non-numeric string keeps the existing behavior: it is a price
+      // note the parser cannot value, not evidence either way.
+      if (platform !== undefined && POINTS_PRICED_PLATFORMS.has(platform)) {
+        const numeric = Number(text);
+        if (Number.isFinite(numeric) && numeric >= 0) return { note: `${text} pts`, isFree: true };
+      }
       return { note: capNote(text), isFree: false };
     }
     const pricing = asRecord(value);
@@ -242,10 +250,21 @@ function priceHintOf(record: Record<string, unknown>, platform?: string): { note
     if (platform !== undefined && POINTS_PRICED_PLATFORMS.has(platform)) {
       const promptPts = perMillionTokens(pricing.prompt);
       const completionPts = perMillionTokens(pricing.completion);
+      const requestPts = priceValue(pricing.request);
+      const imagePts = priceValue(pricing.image);
       const ptsParts: string[] = [];
       if (promptPts) ptsParts.push(`${formatPts(promptPts)} pts/M in`);
       if (completionPts) ptsParts.push(`${formatPts(completionPts)} pts/M out`);
+      // Request and image charges are per unit, never per million tokens —
+      // same rule as the USD branch below.
+      if (requestPts) ptsParts.push(`${formatPts(requestPts)} pts/request`);
+      if (imagePts) ptsParts.push(`${formatPts(imagePts)} pts/image`);
       if (ptsParts.length > 0) return { note: capNote(ptsParts.join(' ')), isFree: true };
+      // Mirror the USD branch: every advertised component explicitly zero
+      // is free, not unknown. (A null component is not a zero — same rule.)
+      if (promptPts === 0 && completionPts === 0 && Object.values(pricing).every(raw => priceValue(raw) === 0)) {
+        return { note: 'free', isFree: true };
+      }
       hasUnknownPrice = true;
       continue;
     }
@@ -472,17 +491,49 @@ function kindFromMetadata(record: Record<string, unknown>): DiscoveredModelKind 
 }
 
 /** True when the upstream says this model outputs decisions, not text
- *  (AMD's Clef/d3/d3-flash: `output: ["decision"]`, answered by
+ *  (AMD's Clef/d3/d3-flash: output ["decision"], answered by
  *  POST /v1/systemone with probabilities, not /v1/chat/completions).
  *  A decision endpoint is a router for discovery purposes — it decides
  *  rather than answering as an ordinary chat model — so the automatic pass
  *  skips it while the dashboard Fetch flow still lists it for an explicit
- *  pick. Checked on the metadata, never on the id: no model is hardcoded. */
+ *  pick. Checked on the metadata, never on the id: no model is hardcoded.
+ *  Both shapes are read: a top-level `output` array (what the live radeon
+ *  roster carries) and `architecture.output_modalities` (what AMD's API
+ *  docs describe). The live roster carries both with identical values;
+ *  reading both means the detector works on either shape alone.
+ *  Known limitation: MinerU2.5-Pro (POST /v1/ocr) carries no metadata
+ *  signal at all in the roster — if AMD ever lists it, it needs an id
+ *  guard. Bare-string entries carry no metadata either, so the decision
+ *  signal cannot travel in them. */
 function isDecisionOutput(record: Record<string, unknown>): boolean {
-  const output = record['output'];
-  if (!Array.isArray(output)) return false;
-  const values = output.map(v => String(v).toLowerCase());
+  const values = outputModalities(record);
   return values.includes('decision') && !values.includes('text');
+}
+
+/** Output modalities from either shape the upstream sends: a top-level
+ *  `output` array or `architecture.output_modalities`. */
+function outputModalities(record: Record<string, unknown>): string[] {
+  const values: string[] = [];
+  for (const raw of [record['output'], asRecord(record['architecture'])?.['output_modalities']]) {
+    if (Array.isArray(raw)) for (const v of raw) values.push(String(v).toLowerCase());
+  }
+  return values;
+}
+
+/** Non-chat kind read off the output modalities, for upstreams that
+ *  advertise them (radeon: output ["embedding"] on Qwen3-Embedding-8B,
+ *  ["audio"] on a TTS endpoint such as OmniVoice). 'text' means chat and
+ *  returns undefined; 'decision' is not a kind — it is a router (see
+ *  isDecisionOutput). A model outputting text alongside another modality
+ *  stays chat: only a text-free output is a kind verdict. */
+function kindFromOutput(record: Record<string, unknown>): DiscoveredModelKind | undefined {
+  const values = outputModalities(record);
+  if (values.length === 0 || values.includes('text')) return undefined;
+  if (values.includes('embedding')) return 'embedding';
+  if (values.includes('audio')) return 'audio';
+  if (values.includes('image')) return 'image';
+  if (values.includes('video')) return 'video';
+  return undefined;
 }
 
 function toDiscovered(entry: unknown, platform?: string): DiscoveredModel | null {
@@ -523,7 +574,7 @@ function toDiscovered(entry: unknown, platform?: string): DiscoveredModel | null
   // the vision marker only says it takes images in — NeMo Retriever VLM
   // carries both and is a retriever, not a chat model (Phase 6). A VL chat
   // model has no kind marker, so it still stays a chat model that sees (#1051).
-  const kind = kindFromMetadata(record) ?? classifyModelId(id);
+  const kind = kindFromMetadata(record) ?? kindFromOutput(record) ?? classifyModelId(id);
   if (kind !== undefined) model.kind = kind;
   if (isRouterModelId(id) || isDecisionOutput(record)) model.router = true;
   return model;

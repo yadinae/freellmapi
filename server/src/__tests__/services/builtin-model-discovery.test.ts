@@ -268,30 +268,44 @@ describe('built-in model discovery (#1348)', () => {
     });
 
     // Phase 9: the live radeon roster, shaped as the endpoint serves it
-    // (pts pricing, decision outputs on Clef/d3/d3-flash). Before the pts
-    // fix this parsed as 15 paid / 1 non-chat / 0 accepted; now the 12 chat
-    // models are accepted, the embedding model is non-chat, and the 3
-    // decision endpoints are routers — none is judged paid.
+    // (verified by a live fetch 2026-12-18: top-level `output` AND
+    // `architecture.output_modalities` with identical values, decimal-string
+    // pts pricing, context_length as served). Before the pts fix this parsed
+    // as 15 paid / 1 non-chat / 0 accepted; now the 12 chat models are
+    // accepted, the embedding model is non-chat, and the 3 decision
+    // endpoints are routers — none is judged paid.
+    // MiniCPM-V-4.7-1B context is 200000 as served; AMD's docs table says
+    // 262144, but the docs themselves name GET /v1/models the source of
+    // truth, so the served value wins.
     it('accepts the 12 radeon chat models and keeps the 4 non-chat ones out', () => {
-      const roster = (id: string, output: string[], prompt: string, completion: string, context: number) =>
-        ({ id, output, context_length: context, pricing: { prompt, completion } });
+      const roster = (id: string, output: string[], prompt: string, completion: string, context: number, visionInput: boolean) =>
+        ({
+          id,
+          output,
+          architecture: {
+            input_modalities: visionInput ? ['text', 'image'] : ['text'],
+            output_modalities: output,
+          },
+          context_length: context,
+          pricing: { prompt, completion, input_cache_read: null },
+        });
       const models = parseModelCatalog({ data: [
-        roster('Clef', ['decision'], '3.5e-8', '0', 0),
-        roster('d3', ['decision'], '3.5e-8', '0', 0),
-        roster('d3-flash', ['decision'], '3.5e-8', '0', 0),
-        roster('DeepSeek-V4.1-Flash', ['text'], '2.8e-7', '5.6e-7', 1048576),
-        roster('DeepSeek-V4-Flash', ['text'], '1.4e-7', '2.8e-7', 1048576),
-        roster('Gemma-4-31B-IT', ['text'], '3.5e-8', '7e-8', 262144),
-        roster('GLM-5.3-Flash', ['text'], '1.4e-7', '2.8e-7', 262144),
-        roster('Hy4-flash', ['text'], '1.4e-7', '2.8e-7', 1048320),
-        roster('MiMo-V2.6-Flash', ['text'], '1.4e-7', '2.8e-7', 1048576),
-        roster('MiniCPM5-2B', ['text'], '3.5e-8', '7e-8', 131072),
-        roster('MiniCPM-V-4.7-1B', ['text'], '3.5e-8', '7e-8', 200000),
-        roster('MiniCPM-V-4.7-35B-A3B', ['text'], '3.5e-8', '7e-8', 262144),
-        roster('Qwen3.8-27B', ['text'], '3.5e-8', '7e-8', 262144),
-        roster('Qwen3.8-Flash-Next', ['text'], '3.666e-8', '7.333e-8', 262144),
-        roster('Qwen3-Embedding-8B', ['text'], '3.5e-8', '0', 0),
-        roster('Qwen4-35B-A3B', ['text'], '3.5e-8', '7e-8', 1048576),
+        roster('Clef', ['decision'], '3.5e-8', '0', 0, true),
+        roster('d3', ['decision'], '3.5e-8', '0', 0, true),
+        roster('d3-flash', ['decision'], '3.5e-8', '0', 0, true),
+        roster('DeepSeek-V4.1-Flash', ['text'], '2.8e-7', '5.6e-7', 1048576, true),
+        roster('DeepSeek-V4-Flash', ['text'], '1.4e-7', '2.8e-7', 1048576, false),
+        roster('Gemma-4-31B-IT', ['text'], '3.5e-8', '7e-8', 262144, true),
+        roster('GLM-5.3-Flash', ['text'], '1.4e-7', '2.8e-7', 262144, true),
+        roster('Hy4-flash', ['text'], '1.4e-7', '2.8e-7', 1048320, true),
+        roster('MiMo-V2.6-Flash', ['text'], '1.4e-7', '2.8e-7', 1048576, true),
+        roster('MiniCPM5-2B', ['text'], '3.5e-8', '7e-8', 131072, false),
+        roster('MiniCPM-V-4.7-1B', ['text'], '3.5e-8', '7e-8', 200000, true),
+        roster('MiniCPM-V-4.7-35B-A3B', ['text'], '3.5e-8', '7e-8', 262144, true),
+        roster('Qwen3.8-27B', ['text'], '3.5e-8', '7e-8', 262144, true),
+        roster('Qwen3.8-Flash-Next', ['text'], '3.666e-8', '7.333e-8', 262144, false),
+        roster('Qwen3-Embedding-8B', ['embedding'], '3.5e-8', '0', 0, false),
+        roster('Qwen4-35B-A3B', ['text'], '3.5e-8', '7e-8', 1048576, true),
       ] }, 'radeon');
       const { accepted, nonChat, paid, router } = autoRegistrable(models, 'radeon');
       expect(accepted.map(m => m.id)).toEqual([
