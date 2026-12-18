@@ -189,6 +189,8 @@
     "injectSystemDateAlways": "Sempre",
     "readyOnlyModels": "Listar só modelos que podem funcionar agora",
     "readyOnlyModelsHelp": "As aplicações que carregam a lista de modelos, como o Open WebUI, veem apenas os modelos que podem aceitar um pedido agora. Um modelo volta a aparecer assim que puder. Uma aplicação pode continuar a pedir a lista completa.",
+    "minContextWindow": "Minimum context window",
+    "minContextWindowHelp": "Only models with a context window at least this large stay in the routing pool; models with an unknown window are unaffected. Off means no limit.",
     "updateNowSlow": "Está a demorar mais do que o normal. A página recarrega quando terminar."
   },
   "models": {

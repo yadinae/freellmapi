@@ -189,6 +189,8 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "Rodyti tik modelius, kurie gali veikti dabar",
     "readyOnlyModelsHelp": "Programos, kurios įkelia modelių sąrašą, pavyzdžiui, Open WebUI, matys tik modelius, galinčius priimti užklausą dabar. Modelis vėl atsiras, kai tik galės. Programa vis tiek gali paprašyti viso sąrašo.",
+    "minContextWindow": "Minimum context window",
+    "minContextWindowHelp": "Only models with a context window at least this large stay in the routing pool; models with an unknown window are unaffected. Off means no limit.",
     "updateNowSlow": "Užtrunka ilgiau nei įprastai. Baigus puslapis bus įkeltas iš naujo."
   },
   "models": {

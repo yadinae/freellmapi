@@ -21,6 +21,7 @@ import { parseModelScope, scopeAllows } from '../lib/model-scope.js';
 import { getQuotaOutlook } from '../services/quota-outlook.js';
 import { getDecisionRoutingStatus, setDecisionRoutingSettings } from '../services/routing-decision.js';
 import { reasoningControlFor } from '../lib/reasoning-control.js';
+import { minContextWindowFloor } from '../lib/min-context-window.js';
 
 export const fallbackRouter = Router();
 
@@ -206,8 +207,40 @@ ${MODEL_COLUMNS}
     JOIN models m ON m.id = fc.model_db_id
 ${MODEL_JOINS}
     WHERE m.enabled = 1
-    ORDER BY fc.priority ASC
 `;
+
+// The pool floor (lib/min-context-window.ts) applies to the chain preview
+// exactly as it applies to routing and /v1/models: a row whose KNOWN window
+// is below the floor is dropped from the preview, because the router can
+// never pick it — showing it would let the operator enable a dead row.
+// Unknown windows (NULL) always pass, and with no floor configured the
+// queries are byte-identical to before (no predicate, no extra parameter).
+// The unnamed-rows-stay-listed semantics of PROFILE_CHAIN_SQL are untouched:
+// a row the chain never named still appears (switched OFF, ranked after the
+// named rows) as long as it passes the floor.
+function chainSqlWithFloor(baseSql: string, floor: number | null): string {
+  return floor == null
+    ? baseSql
+    : `${baseSql}    AND (m.context_window IS NULL OR m.context_window >= ?)\n`;
+}
+
+/** PROFILE_CHAIN_SQL with the floor applied; params are [profileId, floor?]. */
+function profileChainQuery(profileId: number): { sql: string; params: number[] } {
+  const floor = minContextWindowFloor();
+  return {
+    sql: chainSqlWithFloor(PROFILE_CHAIN_SQL, floor),
+    params: floor == null ? [profileId] : [profileId, floor],
+  };
+}
+
+/** GLOBAL_CHAIN_SQL with the floor applied; params are [floor?] (or none). */
+function globalChainQuery(): { sql: string; params: number[] } {
+  const floor = minContextWindowFloor();
+  return {
+    sql: `${chainSqlWithFloor(GLOBAL_CHAIN_SQL, floor)}    ORDER BY fc.priority ASC\n`,
+    params: floor == null ? [] : [floor],
+  };
+}
 
 // Count usable keys per platform — enabled AND healthy/unknown status. Unified
 // with /token-usage and the routing scorer (#456) so budget pooling is computed
@@ -308,9 +341,11 @@ fallbackRouter.get('/', (req: Request, res: Response) => {
   // all. Once one is active it is authoritative even when it is empty — falling
   // through to the global table there is what made two different empty chains
   // show (and save) the same configuration (#1021).
-  const rows = activeProfileId != null
-    ? orderProfileRows(db.prepare(PROFILE_CHAIN_SQL).all(activeProfileId) as any[])
-    : db.prepare(GLOBAL_CHAIN_SQL).all() as any[];
+  const profileQuery = activeProfileId != null ? profileChainQuery(activeProfileId) : null;
+  const globalQuery = activeProfileId == null ? globalChainQuery() : null;
+  const rows = profileQuery != null
+    ? orderProfileRows(db.prepare(profileQuery.sql).all(...profileQuery.params) as any[])
+    : db.prepare(globalQuery!.sql).all(...globalQuery!.params) as any[];
 
   const { keyCountMap, customScopeKeyCount } = loadKeyCountMaps(db);
 
@@ -491,7 +526,8 @@ function loadHiddenChainRows(
 function loadChainView(db: ReturnType<typeof getDb>, activeProfileId: number | null): ChainViewRow[] {
   const maps = loadKeyCountMaps(db);
   if (activeProfileId != null) {
-    const rows = db.prepare(PROFILE_CHAIN_SQL).all(activeProfileId) as any[];
+    const query = profileChainQuery(activeProfileId);
+    const rows = db.prepare(query.sql).all(...query.params) as any[];
     const inChain = rows.filter(r => r.chain_priority != null);
     const rest = rows.filter(r => r.chain_priority == null);
     inChain.sort((a, b) => a.chain_priority - b.chain_priority || a.model_db_id - b.model_db_id);
@@ -514,7 +550,8 @@ function loadChainView(db: ReturnType<typeof getDb>, activeProfileId: number | n
       })),
     ];
   }
-  return (db.prepare(GLOBAL_CHAIN_SQL).all() as any[]).map(r => ({
+  const globalQuery = globalChainQuery();
+  return (db.prepare(globalQuery.sql).all(...globalQuery.params) as any[]).map(r => ({
     modelDbId: r.model_db_id, platform: r.platform, endpointScope: r.endpoint_scope ?? null,
     priority: r.priority, enabled: r.enabled === 1,
     storedPriority: r.priority, storedEnabled: r.enabled === 1,
@@ -609,11 +646,12 @@ fallbackRouter.put('/', (req: Request, res: Response) => {
   const entryById = new Map(entries.map(e => [e.modelDbId, e]));
   const submittedIds = new Set(entries.map(e => e.modelDbId));
   const known = knownModelIds(db);
-  // Stored chain rows the view never shows (catalog-disabled models): they
-  // keep their stored priorities, so renumbering only the view would collide
-  // with them, and a submitted flag flip for one would be silently dropped.
-  // They are appended after the view rows, in stored order, with a submitted
-  // flag applied when present.
+  // Stored chain rows the view never shows (catalog-disabled models, or
+  // rows the min-context floor filters out of the preview): they keep their
+  // stored priorities, so renumbering only the view would collide with them,
+  // and a submitted flag flip for one would be silently dropped. They are
+  // appended after the view rows, in stored order, with a submitted flag
+  // applied when present.
   const hidden = loadHiddenChainRows(db, activeProfileId, new Set(viewById.keys()), known);
   const hiddenById = new Map(hidden.map(r => [r.modelDbId, r]));
   const postEnabled = new Map<number, boolean>();

@@ -189,6 +189,8 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "მხოლოდ ახლა ხელმისაწვდომი მოდელების ჩვენება",
     "readyOnlyModelsHelp": "აპები, რომლებიც მოდელების სიას ტვირთავენ, მაგალითად Open WebUI, დაინახავენ მხოლოდ იმ მოდელებს, რომლებსაც ახლა შეუძლიათ მოთხოვნის მიღება. მოდელი ხელახლა გამოჩნდება, როგორც კი შეძლებს. აპს მაინც შეუძლია სრული სიის მოთხოვნა.",
+    "minContextWindow": "Minimum context window",
+    "minContextWindowHelp": "Only models with a context window at least this large stay in the routing pool; models with an unknown window are unaffected. Off means no limit.",
     "updateNowSlow": "ჩვეულებრივზე მეტ ხანს გრძელდება. დასრულებისას გვერდი თავიდან ჩაიტვირთება."
   },
   "models": {

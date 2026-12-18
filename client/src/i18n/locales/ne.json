@@ -189,6 +189,8 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "अहिले चल्न सक्ने मोडेलहरू मात्र देखाउनुहोस्",
     "readyOnlyModelsHelp": "मोडेल सूची लोड गर्ने एपहरू, जस्तै Open WebUI, ले अहिले नै अनुरोध लिन सक्ने मोडेलहरू मात्र देख्नेछन्। मोडेल तयार हुनेबित्तिकै फेरि देखिन्छ। एपले अझै पनि पूरा सूची माग्न सक्छ।",
+    "minContextWindow": "Minimum context window",
+    "minContextWindowHelp": "Only models with a context window at least this large stay in the routing pool; models with an unknown window are unaffected. Off means no limit.",
     "updateNowSlow": "सामान्यभन्दा बढी समय लाग्दैछ। सकिएपछि पृष्ठ फेरि लोड हुन्छ।"
   },
   "models": {

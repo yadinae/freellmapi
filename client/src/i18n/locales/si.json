@@ -189,6 +189,8 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "දැන් ක්‍රියා කළ හැකි මාදිලි පමණක් පෙන්වන්න",
     "readyOnlyModelsHelp": "Open WebUI වැනි මාදිලි ලැයිස්තුව පූරණය කරන යෙදුම්වලට දැන් ඉල්ලීමක් ගත හැකි මාදිලි පමණක් පෙනේ. මාදිලියක් හැකි වූ වහාම නැවත පෙනේ. යෙදුමකට තවමත් සම්පූර්ණ ලැයිස්තුව ඉල්ලිය හැක.",
+    "minContextWindow": "Minimum context window",
+    "minContextWindowHelp": "Only models with a context window at least this large stay in the routing pool; models with an unknown window are unaffected. Off means no limit.",
     "updateNowSlow": "සුපුරුදු කාලයට වඩා වැඩි කාලයක් ගතවේ. අවසන් වූ විට පිටුව නැවත පූරණය වේ."
   },
   "models": {

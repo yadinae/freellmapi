@@ -189,6 +189,8 @@
     "injectSystemDateAlways": "始终",
     "readyOnlyModels": "仅列出当前可用的模型",
     "readyOnlyModelsHelp": "加载模型列表的应用（例如 Open WebUI）只会看到此刻能接收请求的模型。模型一旦可用就会重新出现。应用仍可请求完整列表。",
+    "minContextWindow": "最小上下文窗口",
+    "minContextWindowHelp": "只有上下文窗口达到该值的模型才会留在路由池中；窗口未知的模型不受影响。关闭表示不限制。",
     "updateNowSlow": "耗时比平常长。完成后页面会重新加载。"
   },
   "models": {

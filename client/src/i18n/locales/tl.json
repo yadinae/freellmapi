@@ -189,6 +189,8 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "Ilista lang ang mga model na gagana ngayon",
     "readyOnlyModelsHelp": "Ang mga app na naglo-load ng listahan ng model, gaya ng Open WebUI, ay makakakita lang ng mga model na kayang tumanggap ng request ngayon. Lalabas muli ang isang model sa sandaling kaya na nito. Puwede pa ring hingin ng app ang buong listahan.",
+    "minContextWindow": "Minimum context window",
+    "minContextWindowHelp": "Only models with a context window at least this large stay in the routing pool; models with an unknown window are unaffected. Off means no limit.",
     "updateNowSlow": "Mas matagal kaysa karaniwan. Magre-reload ang pahina kapag tapos na."
   },
   "models": {

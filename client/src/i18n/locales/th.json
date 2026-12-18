@@ -189,6 +189,8 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "แสดงเฉพาะโมเดลที่ใช้งานได้ตอนนี้",
     "readyOnlyModelsHelp": "แอปที่โหลดรายการโมเดล เช่น Open WebUI จะเห็นเฉพาะโมเดลที่รับคำขอได้ในตอนนี้ โมเดลจะกลับมาแสดงทันทีที่พร้อม แอปยังขอรายการทั้งหมดได้เหมือนเดิม",
+    "minContextWindow": "Minimum context window",
+    "minContextWindowHelp": "Only models with a context window at least this large stay in the routing pool; models with an unknown window are unaffected. Off means no limit.",
     "updateNowSlow": "ใช้เวลานานกว่าปกติ หน้าจะโหลดใหม่เมื่อเสร็จ"
   },
   "models": {

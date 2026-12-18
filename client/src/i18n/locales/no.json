@@ -189,6 +189,8 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "Vis bare modeller som kan kjøre nå",
     "readyOnlyModelsHelp": "Apper som henter modellisten, for eksempel Open WebUI, ser bare modeller som kan ta imot en forespørsel akkurat nå. En modell vises igjen så snart den kan. En app kan fortsatt be om hele listen.",
+    "minContextWindow": "Minimum context window",
+    "minContextWindowHelp": "Only models with a context window at least this large stay in the routing pool; models with an unknown window are unaffected. Off means no limit.",
     "updateNowSlow": "Det tar lengre tid enn vanlig. Siden lastes inn på nytt når det er ferdig."
   },
   "models": {

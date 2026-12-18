@@ -189,6 +189,8 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "শুধু এখন চালু হতে পারে এমন মডেল দেখাও",
     "readyOnlyModelsHelp": "যে অ্যাপগুলো মডেলের তালিকা লোড করে, যেমন Open WebUI, সেগুলো শুধু সেই মডেলগুলো দেখবে যেগুলো এই মুহূর্তে অনুরোধ নিতে পারে। কোনো মডেল প্রস্তুত হলেই আবার দেখা যাবে। অ্যাপ চাইলে এখনও পুরো তালিকা চাইতে পারে।",
+    "minContextWindow": "Minimum context window",
+    "minContextWindowHelp": "Only models with a context window at least this large stay in the routing pool; models with an unknown window are unaffected. Off means no limit.",
     "updateNowSlow": "স্বাভাবিকের চেয়ে বেশি সময় লাগছে। শেষ হলে পেজটি আবার লোড হবে।"
   },
   "models": {

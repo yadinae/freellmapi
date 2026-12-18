@@ -189,6 +189,8 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "ಈಗ ಚಲಿಸಬಲ್ಲ ಮಾದರಿಗಳನ್ನು ಮಾತ್ರ ತೋರಿಸಿ",
     "readyOnlyModelsHelp": "ಮಾದರಿ ಪಟ್ಟಿಯನ್ನು ಲೋಡ್ ಮಾಡುವ ಆ್ಯಪ್‌ಗಳು, ಉದಾಹರಣೆಗೆ Open WebUI, ಈಗ ವಿನಂತಿಯನ್ನು ಸ್ವೀಕರಿಸಬಲ್ಲ ಮಾದರಿಗಳನ್ನು ಮಾತ್ರ ನೋಡುತ್ತವೆ. ಮಾದರಿ ಸಿದ್ಧವಾದ ತಕ್ಷಣ ಮತ್ತೆ ಕಾಣಿಸುತ್ತದೆ. ಆ್ಯಪ್ ಈಗಲೂ ಪೂರ್ಣ ಪಟ್ಟಿಯನ್ನು ಕೇಳಬಹುದು.",
+    "minContextWindow": "Minimum context window",
+    "minContextWindowHelp": "Only models with a context window at least this large stay in the routing pool; models with an unknown window are unaffected. Off means no limit.",
     "updateNowSlow": "ಸಾಮಾನ್ಯಕ್ಕಿಂತ ಹೆಚ್ಚು ಸಮಯ ತೆಗೆದುಕೊಳ್ಳುತ್ತಿದೆ. ಮುಗಿದಾಗ ಪುಟ ಮರುಲೋಡ್ ಆಗುತ್ತದೆ."
   },
   "models": {

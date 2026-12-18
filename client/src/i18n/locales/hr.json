@@ -189,6 +189,8 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "Prikaži samo modele koji sada mogu raditi",
     "readyOnlyModelsHelp": "Aplikacije koje učitavaju popis modela, poput Open WebUI-ja, vide samo modele koji upravo sada mogu primiti zahtjev. Model se ponovno prikazuje čim to bude moguće. Aplikacija i dalje može zatražiti cijeli popis.",
+    "minContextWindow": "Minimum context window",
+    "minContextWindowHelp": "Only models with a context window at least this large stay in the routing pool; models with an unknown window are unaffected. Off means no limit.",
     "updateNowSlow": "Traje dulje nego inače. Stranica se ponovno učitava kad završi."
   },
   "models": {

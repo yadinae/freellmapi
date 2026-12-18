@@ -189,6 +189,8 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "Εμφάνιση μόνο μοντέλων που μπορούν να λειτουργήσουν τώρα",
     "readyOnlyModelsHelp": "Οι εφαρμογές που φορτώνουν τη λίστα μοντέλων, όπως το Open WebUI, βλέπουν μόνο μοντέλα που μπορούν να δεχτούν αίτημα αυτή τη στιγμή. Ένα μοντέλο εμφανίζεται ξανά μόλις μπορεί. Μια εφαρμογή μπορεί ακόμη να ζητήσει την πλήρη λίστα.",
+    "minContextWindow": "Minimum context window",
+    "minContextWindowHelp": "Only models with a context window at least this large stay in the routing pool; models with an unknown window are unaffected. Off means no limit.",
     "updateNowSlow": "Διαρκεί περισσότερο από το συνηθισμένο. Η σελίδα θα φορτώσει ξανά μόλις ολοκληρωθεί."
   },
   "models": {

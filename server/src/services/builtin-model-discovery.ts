@@ -15,6 +15,7 @@ import { CloudflareNeuronCapError } from './cloudflare-neurons.js';
 import { isAbortLikeError } from '../lib/error-classify.js';
 import { clearCatalogModelTombstone, isCatalogModelTombstoned } from './model-state.js';
 import { customModelSeed } from './custom-model-seed.js';
+import { minContextWindowFloor } from '../lib/min-context-window.js';
 import { ensureModelInProfiles } from './profile-models.js';
 import { customModelSyncFreePatterns, customModelSyncIntervalMs } from './custom-model-sync.js';
 
@@ -451,6 +452,10 @@ export interface BuiltinDiscoveryPreview {
   routerSkipped: number;
   /** Cloudflare candidates awaiting a liveness probe (dry-run probes nothing). */
   probePending: number;
+  /** Fresh candidates whose advertised window is below the configured pool
+   *  floor (Phase 8) — a dry-run reports them, a real pass never registers
+   *  them. Unknown windows never land here. */
+  floorSkipped: number;
   /** Discovered rows a real pass would delete as stale (unseen upstream for
    *  14 days) — dry-run only, nothing is deleted by the preview. */
   wouldPrune: string[];
@@ -470,6 +475,10 @@ export interface BuiltinDiscoveryResult {
    *  including candidates left unprobed when the probe cap, budget or an
    *  abort cut the loop short — they stay unregistered this pass. */
   probeSkipped: number;
+  /** Fresh candidates kept out by the min-context-window pool floor
+   *  (Phase 8): known window below the floor. Unknown windows never count
+   *  here, and existing rows are never filtered — only new imports are. */
+  floorSkipped: number;
   /** Discovered rows deleted as stale (unseen upstream for 14 days). */
   prunedStale: number;
   failures: Array<{ platform: string; error: string }>;
@@ -573,7 +582,7 @@ export async function runBuiltinModelDiscovery(
   const dryRun = options.dryRun ?? false;
   const result: BuiltinDiscoveryResult = {
     platforms: 0, added: 0, skipped: 0, tombstoned: 0, nonChatSkipped: 0, paidSkipped: 0,
-    routerSkipped: 0, probeSkipped: 0, prunedStale: 0, failures: [], dryRun,
+    routerSkipped: 0, probeSkipped: 0, floorSkipped: 0, prunedStale: 0, failures: [], dryRun,
     ...(dryRun ? { preview: [] as BuiltinDiscoveryPreview[] } : {}),
   };
   // The auto gate guards the unattended scheduled pass. A dry-run only reads,
@@ -610,20 +619,34 @@ export async function runBuiltinModelDiscovery(
         .filter(m => !registeredIds.has(m.id) && isCatalogModelTombstoned(db, 'chat', platform, m.id))
         .map(m => m.id);
       const fresh = accepted.filter(m => !registeredIds.has(m.id) && !tombstoned.includes(m.id));
+      // Phase 8: the pool floor applies at import time, so the preview and
+      // the router agree about what exists — a fresh candidate whose
+      // ADVERTISED window is below the floor never enters the pool. Unknown
+      // windows (undefined) always pass, and existing rows are never touched:
+      // only new imports are filtered, never anything already registered.
+      const floor = minContextWindowFloor();
+      const floorFilteredIds = new Set(
+        floor == null
+          ? []
+          : fresh.filter(m => m.contextWindow !== undefined && m.contextWindow < floor).map(m => m.id),
+      );
+      const registrable = fresh.filter(m => !floorFilteredIds.has(m.id));
+      result.floorSkipped += floorFilteredIds.size;
       const fetchedIds = new Set(discovered.map(m => m.id));
       if (dryRun) {
         result.preview!.push({
           platform,
-          wouldAdd: fresh.map(m => m.id),
+          wouldAdd: registrable.map(m => m.id),
           existing,
           tombstoned,
           nonChatSkipped: nonChat,
           paidSkipped: paid,
           routerSkipped: router,
-          probePending: eligibility.strategy === 'cloudflare' ? fresh.length : 0,
+          probePending: eligibility.strategy === 'cloudflare' ? registrable.length : 0,
+          floorSkipped: floorFilteredIds.size,
           wouldPrune: staleDiscoveredModelIds(db, platform, fetchedIds),
         });
-        result.added += fresh.length;
+        result.added += registrable.length;
         result.skipped += existing.length;
         result.tombstoned += tombstoned.length;
         continue;
@@ -637,7 +660,7 @@ export async function runBuiltinModelDiscovery(
       if (pruned.length > 0) {
         console.log(`[builtin-model-discovery] ${platform}: pruned ${pruned.length} stale discovered model(s): ${pruned.join(', ')}`);
       }
-      let entries: DiscoveredEntry[] = fresh.map(m => ({ modelId: m.id, contextWindow: m.contextWindow, vision: m.vision }));
+      let entries: DiscoveredEntry[] = registrable.map(m => ({ modelId: m.id, contextWindow: m.contextWindow, vision: m.vision }));
       if (eligibility.strategy === 'cloudflare') {
         const apiKey = decrypt(keys[0]!.encrypted_key, keys[0]!.iv, keys[0]!.auth_tag);
         const keyId = keys[0]!.id;
@@ -716,7 +739,7 @@ export function triggerBuiltinModelDiscovery(
   const run = runBuiltinModelDiscovery(db, platform)
     .catch((err: unknown): BuiltinDiscoveryResult => {
       console.error(`[builtin-model-discovery] ${platform}: ${(err as Error)?.message ?? err}`);
-      return { platforms: 0, added: 0, skipped: 0, tombstoned: 0, nonChatSkipped: 0, paidSkipped: 0, routerSkipped: 0, probeSkipped: 0, prunedStale: 0, failures: [] };
+      return { platforms: 0, added: 0, skipped: 0, tombstoned: 0, nonChatSkipped: 0, paidSkipped: 0, routerSkipped: 0, probeSkipped: 0, floorSkipped: 0, prunedStale: 0, failures: [] };
     })
     .finally(() => inFlight.delete(platform));
   inFlight.set(platform, run);

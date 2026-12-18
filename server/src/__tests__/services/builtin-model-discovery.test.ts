@@ -338,6 +338,8 @@ describe('built-in model discovery (#1348)', () => {
         paidSkipped: 1,
         routerSkipped: 1,
         probePending: 0,
+        // Phase 8: no floor configured here, so nothing is floor-filtered.
+        floorSkipped: 0,
         wouldPrune: [],
       }]);
       expect(result.added).toBe(1);

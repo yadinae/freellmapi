@@ -189,6 +189,8 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "Chỉ liệt kê các mô hình chạy được ngay",
     "readyOnlyModelsHelp": "Các ứng dụng tải danh sách mô hình, như Open WebUI, chỉ thấy những mô hình có thể nhận yêu cầu ngay lúc này. Mô hình sẽ hiện lại ngay khi có thể. Ứng dụng vẫn có thể yêu cầu danh sách đầy đủ.",
+    "minContextWindow": "Minimum context window",
+    "minContextWindowHelp": "Only models with a context window at least this large stay in the routing pool; models with an unknown window are unaffected. Off means no limit.",
     "updateNowSlow": "Mất nhiều thời gian hơn bình thường. Trang sẽ tải lại khi xong."
   },
   "models": {
