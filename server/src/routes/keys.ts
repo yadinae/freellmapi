@@ -1318,9 +1318,17 @@ keysRouter.post('/discovered-models', (req: Request, res: Response) => {
   // the operator ticked by name, so they register whatever window they
   // advertise, exactly like an explicit run of POST
   // /api/models/builtin-discovery, which runBuiltinModelDiscovery exempts
-  // when options.explicit is set. A below-floor row registered this way
-  // enters the chain but stays invisible in the preview while the floor is
-  // on (see the PUT fresh-branch note in server/src/routes/fallback.ts).
+  // when options.explicit is set. Note the bypass here is about the
+  // IMPORT-time floor only: this route's schema carries no window value,
+  // so registerDiscoveredModels stores context_window = NULL, and the
+  // floor predicate (IS NULL OR >= floor) treats an unknown window as
+  // never filtered — a row registered this way stays visible in the chain
+  // preview and routable while the floor is on. That is the documented
+  // "unknown window is never filtered" floor semantics, not a preview
+  // exception: unlike the PUT fresh branch in server/src/routes/fallback.ts
+  // (a known below-floor window, hidden while the floor is on), this path
+  // never learns a window at all. Pinned by the floor-on discovered-models
+  // test in server/src/__tests__/routes/builtin-model-discovery.test.ts.
   const result = registerDiscoveredModels(db, key.platform, registerable.map(modelId => ({ modelId })), { explicit: true });
   res.json({
     platform: key.platform,

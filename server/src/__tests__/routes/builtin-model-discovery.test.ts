@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Express } from 'express';
 import { createApp } from '../../app.js';
-import { initDb, getDb } from '../../db/index.js';
+import { initDb, getDb, setSetting } from '../../db/index.js';
+import { MIN_CONTEXT_WINDOW_SETTING } from '../../lib/min-context-window.js';
 import { resetBuiltinDiscoveryThrottle } from '../../services/builtin-model-discovery.js';
 import { mintDashboardToken, isGatedApiPath } from '../helpers/auth.js';
 
@@ -70,6 +71,7 @@ describe('built-in provider model discovery routes (#1348)', () => {
   afterEach(() => {
     delete process.env.BUILTIN_MODEL_DISCOVERY;
     globalThis.fetch = realFetch;
+    getDb().prepare('DELETE FROM settings WHERE key = ?').run(MIN_CONTEXT_WINDOW_SETTING);
     vi.restoreAllMocks();
   });
 
@@ -124,6 +126,30 @@ describe('built-in provider model discovery routes (#1348)', () => {
     // Shows up in the model list as discovered, not catalog.
     const list = await request(app, 'GET', '/api/models');
     expect(list.body.find((m: any) => m.platform === 'longcat')).toMatchObject({ source: 'discovered' });
+  });
+
+  // Phase 8 review round 2 (F2): the discovered-models route carries no
+  // window value, so the row is stored with context_window = NULL — and the
+  // floor predicate (IS NULL OR >= floor) treats an unknown window as never
+  // filtered. With the floor at 128k, a model registered this way stays in
+  // the GET /api/fallback chain. This pins the corrected keys.ts comment:
+  // the explicit bypass here is import-time only, not a preview exception.
+  it('with the floor on, a discovered-models pick stores NULL window and stays in the chain', async () => {
+    const key = await addKey(app, 'longcat');
+    setSetting(MIN_CONTEXT_WINDOW_SETTING, '128k');
+    const { status, body } = await post(app, REGISTER, {
+      keyId: key.id,
+      models: ['LongCat-Flash-Chat'],
+    });
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ platform: 'longcat', created: 1, registered: ['LongCat-Flash-Chat'] });
+    const row = getDb().prepare(
+      'SELECT context_window FROM models WHERE platform = ? AND model_id = ?',
+    ).get('longcat', 'LongCat-Flash-Chat') as { context_window: number | null };
+    expect(row.context_window).toBeNull();
+    const chain = await request(app, 'GET', '/api/fallback');
+    expect(chain.status).toBe(200);
+    expect(chain.body.some((r: any) => r.platform === 'longcat' && r.modelId === 'LongCat-Flash-Chat')).toBe(true);
   });
 
   it('reports router ids instead of registering them (Phase 6 review P2-6)', async () => {

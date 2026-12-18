@@ -66,15 +66,22 @@ const CANDIDATES = [
 describe('built-in discovery import-time min-context floor (Phase 8)', () => {
   let app: Express;
 
-  // Proxy setup copied verbatim from
+  // Proxy setup adapted from
   // server/src/__tests__/services/builtin-model-discovery.test.ts (its
-  // beforeEach/afterEach block): this VM exports ALL_PROXY et al., and
-  // proxyFetch routes through undici's ProxyAgent instead of the global
-  // fetch stubbed here — without clearing the proxy (and resetting the
-  // cached proxy state to direct) the stubs never see the request and the
-  // tests hit the real upstreams (401s). Kept as a copy, not a shared
-  // helper, so each file stays self-contained like the other route tests.
-  const PROXY_ENV_VARS = ['ALL_PROXY', 'all_proxy', 'HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'PROXY_URL', 'NO_PROXY', 'no_proxy'] as const;
+  // beforeEach/afterEach block) — but NOT copied verbatim, on purpose. This
+  // VM exports ALL_PROXY et al., and proxyFetch routes through undici's
+  // ProxyAgent instead of the global fetch stubbed here — without clearing
+  // the proxy (and resetting the cached proxy state to direct) the stubs
+  // never see the request and the tests hit the real upstreams (401s).
+  // The one deliberate difference: NO_PROXY/no_proxy are NOT deleted.
+  // This file's request helper issues real HTTP to 127.0.0.1 via the
+  // unstubbed fetch, and with NODE_USE_ENV_PROXY=1 Node consults NO_PROXY
+  // for the loopback bypass — deleting it sends the request to the ambient
+  // egress proxy, which cannot reach the test process's loopback port and
+  // does not fail fast, so every request hangs until the 5s timeout (4/4
+  // timeouts). Keep the loopback bypass; the services test has no
+  // localhost HTTP helper, so it can delete the whole list.
+  const PROXY_ENV_VARS = ['ALL_PROXY', 'all_proxy', 'HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'PROXY_URL'] as const;
   const savedProxyEnv = new Map<string, string>();
 
   beforeEach(() => {

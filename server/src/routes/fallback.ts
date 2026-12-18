@@ -733,13 +733,16 @@ fallbackRouter.put('/', (req: Request, res: Response) => {
     });
   }
   if (activeProfileId != null) {
-    // Phase 8 rule (P2-3): an explicit operator submission bypasses the
-    // min-context pool floor — the floor constrains automatic paths only
-    // (routing, chain preview, automatic discovery import). A below-floor
-    // row the operator explicitly submits here DOES enter the chain; while
-    // the floor is on it stays invisible in the GET preview, so it can
-    // neither be seen nor removed until the floor is turned back off — at
-    // which point it reappears exactly as submitted. The PUT-preservation
+    // Phase 8 rule (P2-3): in profile mode, an explicit operator submission
+    // bypasses the min-context pool floor — the floor constrains automatic
+    // paths only (routing, chain preview, automatic discovery import). A
+    // below-floor row the operator explicitly submits here DOES enter the
+    // chain; while the floor is on it stays invisible in the GET preview,
+    // so it can neither be seen nor removed until the floor is turned back
+    // off — at which point it reappears exactly as submitted. (This fresh
+    // branch only runs in profile mode: in global mode the UPDATE below
+    // no-ops for rows not already in the chain, so a fresh row never enters
+    // the chain from a global-mode submission.) The PUT-preservation
     // tests in
     // server/src/__tests__/routes/fallback-min-context-floor.test.ts pin
     // both halves: the hidden row survives a visible-only save, and

@@ -628,15 +628,18 @@ export async function runBuiltinModelDiscovery(
       // ADVERTISED window is below the floor never enters the pool. Unknown
       // windows (undefined) always pass, and existing rows are never touched:
       // only new imports are filtered, never anything already registered.
-      // Rule (P2-4): the floor constrains AUTOMATIC paths only. An explicit
-      // operator trigger (options.explicit — a dashboard real run, or the
-      // key-added/healthy event the operator caused) bypasses it, matching
+      // Rule (P2-4): the floor constrains AUTOMATIC paths only. The only
+      // explicit trigger is a dashboard real run (options.explicit — the
+      // route passes explicit: !dryRun), which bypasses it, matching
       // the explicit pick in POST /api/keys/.../discovered-models, which
       // registers named models via registerDiscoveredModels({ explicit: true })
       // with no floor check at all: the operator named the model, so the
-      // floor must not second-guess them. A dry-run preview is never
-      // explicit (the route passes explicit: !dryRun), so it still reports
-      // what the floor would keep out.
+      // floor must not second-guess them. Event-driven passes
+      // (triggerBuiltinModelDiscovery: key-added/healthy) and the scheduled
+      // pass pass no options, so explicit is undefined there and the floor
+      // binds — an operator-caused event is not an explicit operator action.
+      // A dry-run preview is never explicit (explicit: !dryRun), so it still
+      // reports what the floor would keep out.
       const floor = options.explicit ? null : minContextWindowFloor();
       const floorFilteredIds = new Set(
         floor == null
