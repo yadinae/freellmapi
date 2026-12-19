@@ -518,6 +518,25 @@ describe('Anthropic-compatible /v1/messages', () => {
     }
   });
 
+  // Phase 10: this shape has no `available` field, so listing IS the signal —
+  // with an empty chain `auto`/`fusion` must be omitted, not listed.
+  it('GET /v1/models omits auto/fusion when the chain has no enabled models', async () => {
+    const db = getDb();
+    const prevFc = db.prepare('SELECT model_db_id, enabled FROM fallback_config').all() as { model_db_id: number; enabled: number }[];
+    const prevPm = db.prepare('SELECT id, enabled FROM profile_models').all() as { id: number; enabled: number }[];
+    try {
+      db.prepare('UPDATE fallback_config SET enabled = 0').run();
+      db.prepare('UPDATE profile_models SET enabled = 0').run();
+      const { status, body } = await send(app, 'GET', '/v1/models', undefined, anthropicHeaders());
+      expect(status).toBe(200);
+      expect(body.data.some((m: any) => m.id === 'auto')).toBe(false);
+      expect(body.data.some((m: any) => m.id === 'fusion')).toBe(false);
+    } finally {
+      for (const r of prevFc) db.prepare('UPDATE fallback_config SET enabled = ? WHERE model_db_id = ?').run(r.enabled, r.model_db_id);
+      for (const r of prevPm) db.prepare('UPDATE profile_models SET enabled = ? WHERE id = ?').run(r.enabled, r.id);
+    }
+  });
+
   // #880: Claude Desktop fetched the whole catalog over HTTP 200 and still
   // reported "found 0 models", because it only accepts Claude-family ids. The
   // listing now carries one id per family, and each one routes.

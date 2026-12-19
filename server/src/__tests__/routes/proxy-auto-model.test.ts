@@ -113,6 +113,42 @@ describe('Virtual "auto" model', () => {
     expect(models.some((m: any) => !m.available && m.unavailable_reason === 'no_key')).toBe(true);
   });
 
+  // Phase 10: an empty chain must not report `available: true`.
+  it('reports auto/fusion unavailable when the chain has no enabled models', async () => {
+    const db = getDb();
+    // Snapshot + restore: the chain switch is shared state for the rest of
+    // this file, so the mutation must not leak into later tests.
+    const prevFc = db.prepare('SELECT model_db_id, enabled FROM fallback_config').all() as { model_db_id: number; enabled: number }[];
+    const prevPm = db.prepare('SELECT id, enabled FROM profile_models').all() as { id: number; enabled: number }[];
+    try {
+      db.prepare('UPDATE fallback_config SET enabled = 0').run();
+      db.prepare('UPDATE profile_models SET enabled = 0').run();
+      const { status, body } = await request(app, 'GET', '/v1/models', undefined, authHeaders());
+      expect(status).toBe(200);
+      const auto = body.data.find((m: any) => m.id === 'auto');
+      const fusion = body.data.find((m: any) => m.id === 'fusion');
+      expect(auto).toMatchObject({ available: false, unavailable_reason: 'no_models' });
+      expect(fusion).toMatchObject({ available: false, unavailable_reason: 'no_models' });
+      // The entries stay listed with an honest flag (so models.retrieve keeps
+      // working); only the flag changes.
+      expect(body.data[0].id).toBe('auto');
+    } finally {
+      for (const r of prevFc) db.prepare('UPDATE fallback_config SET enabled = ? WHERE model_db_id = ?').run(r.enabled, r.model_db_id);
+      for (const r of prevPm) db.prepare('UPDATE profile_models SET enabled = ? WHERE id = ?').run(r.enabled, r.id);
+    }
+  });
+
+  it('reports auto/fusion unavailable when the chain has no enabled key', async () => {
+    const db = getDb();
+    db.prepare('DELETE FROM api_keys').run();
+    const { status, body } = await request(app, 'GET', '/v1/models', undefined, authHeaders());
+    expect(status).toBe(200);
+    const auto = body.data.find((m: any) => m.id === 'auto');
+    const fusion = body.data.find((m: any) => m.id === 'fusion');
+    expect(auto).toMatchObject({ available: false, unavailable_reason: 'no_key' });
+    expect(fusion).toMatchObject({ available: false, unavailable_reason: 'no_key' });
+  });
+
   it('?available=true narrows to only connected models (#242)', async () => {
     const filtered = await request(app, 'GET', '/v1/models?available=true', undefined, authHeaders());
     expect(filtered.status).toBe(200);

@@ -9,7 +9,7 @@ import type {
   ChatToolChoice,
   ChatContentBlock,
 } from '@freellmapi/shared/types.js';
-import { routeRequest, resolveModelGroupCandidates, resolveRoutingChain, resolveStickyPreference, resolveRequestStrategy, routingReserveTokens, failureAttributionFor, type RouteResult, type ResolvedChain, type ChainRow } from '../services/router.js';
+import { routeRequest, resolveModelGroupCandidates, resolveRoutingChain, resolveStickyPreference, resolveRequestStrategy, autoChainAvailability, routingReserveTokens, failureAttributionFor, type RouteResult, type ResolvedChain, type ChainRow } from '../services/router.js';
 import { getDb, getSetting } from '../db/index.js';
 import { resolveAuth, prependSystemPrompt, invalidApiKeyMessage, type ResolvedAuth } from '../lib/system-prompt.js';
 import { maybeInjectSystemDate } from '../lib/system-date.js';
@@ -1736,13 +1736,19 @@ anthropicRouter.get('/models', (req: Request, res: Response, next: NextFunction)
   const aliasesEnabled = getSetting('expose_cc_discovery_aliases') === '1';
   // #2051: the ready-only default narrows the catalog rows (and their
   // `claude/<id>` aliases) to what can take a request now, and lists `auto`
-  // only while its chain has such a model, exactly as the OpenAI-shaped list
-  // does. The Claude-family entries keep the rule below: Claude Code and
-  // Claude Desktop discover the gateway through them.
+  // only while its chain has such a model. The OpenAI-shaped list keeps the
+  // entry with an honest `available: false` instead (Phase 10); this shape
+  // has no such field, so omission is the signal here. The Claude-family
+  // entries keep the rule below: Claude Code and Claude Desktop discover
+  // the gateway through them.
   const readyNow = wantsReadyOnlyListing(req.query) ? readyNowFilter() : null;
   const listed = readyNow ? available.filter(readyNow.isReady) : available;
-  let autoListed = true;
-  if (readyNow) {
+  // Phase 10: the static gate comes first — with no enabled model or no
+  // enabled key in the active chain, `auto`/`fusion` are not listed at all
+  // (this shape has no `available` field; listing IS the signal). The
+  // readyNow check below ANDs the right-now readiness on top, as before.
+  let autoListed = autoChainAvailability().usable;
+  if (readyNow && autoListed) {
     try {
       autoListed = readyNow.chainReady(resolveRoutingChain('auto').chain);
     } catch {

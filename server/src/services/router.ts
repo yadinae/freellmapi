@@ -2989,6 +2989,34 @@ export function visionModelAvailability(): { enabledInChain: number; routable: n
   return { enabledInChain, routable };
 }
 
+// Whether the active chain can serve a request at all (Phase 10): at least
+// one chain-enabled model with an enabled key. This is the static `available`
+// gate for the virtual `auto` / `fusion` entries in GET /v1/models, which
+// previously hardcoded `available: true` even with an empty chain. It mirrors
+// the per-model `available` gate in buildModelListing (enabled model +
+// enabled key): getActiveChain already joins `m.enabled = 1`, and a
+// chain-enabled entry is never retired-switched-off (the chain switch IS the
+// retired test), so the key check is the only remaining gate. Cooldown /
+// exhaustion deliberately NOT part of it — that is `execution_status` and the
+// readyNow path, same as per-model `available`. Returns the reason auto
+// would report when it cannot serve, in the same vocabulary as the named
+// chains ('no_models') and catalog rows ('no_key').
+export function autoChainAvailability(): { usable: boolean; reason: 'no_models' | 'no_key' | null } {
+  let chain: ChainRow[];
+  try {
+    chain = resolveRoutingChain('auto').chain;
+  } catch {
+    return { usable: false, reason: 'no_models' }; // no enabled models in the active chain
+  }
+  const enabled = chain.filter(entry => entry.enabled === 1);
+  if (enabled.length === 0) return { usable: false, reason: 'no_models' };
+  const db = getDb();
+  const hasKey = enabled.some(entry => db.prepare(
+    'SELECT 1 FROM api_keys k WHERE k.platform = ? AND k.enabled = 1 AND (? IS NULL OR k.id = ?) LIMIT 1',
+  ).get(entry.platform, entry.key_id, entry.key_id) !== undefined);
+  return hasKey ? { usable: true, reason: null } : { usable: false, reason: 'no_key' };
+}
+
 // Whether at least one tool-capable model is enabled in the fallback chain.
 // Same role as hasEnabledVisionModel: a clear up-front error for tool-bearing
 // requests beats routing them to a model that mangles the tool call.

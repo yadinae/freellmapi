@@ -4,7 +4,7 @@ import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import type { ChatMessage, ChatToolCall, TokenUsage } from '@freellmapi/shared/types.js';
-import { type RouteResult, type ResolvedChain, type ChainRow, routeRequest, resolveRoutingChain, resolveModelGroupCandidates, resolveStickyPreference, resolveRequestStrategy, hasEnabledToolsModel, routingReserveTokens, failureAttributionFor } from '../services/router.js';
+import { type RouteResult, type ResolvedChain, type ChainRow, routeRequest, resolveRoutingChain, resolveModelGroupCandidates, resolveStickyPreference, resolveRequestStrategy, hasEnabledToolsModel, autoChainAvailability, routingReserveTokens, failureAttributionFor } from '../services/router.js';
 import { secondsUntilNextMonth, nextMonthResetAt } from '../services/key-budget.js';
 import { runEmbeddings, EmbeddingsError, clientEmbeddingInputType } from '../services/embeddings.js';
 import { runRerank, RerankError, rerankRetryAfterSec } from '../services/rerank.js';
@@ -545,6 +545,7 @@ function buildCatalogEntries(filters: {
     }
   };
 
+  const autoUsable = autoChainAvailability();
   const autoEntry = {
     id: AUTO_MODEL_ID,
     object: 'model',
@@ -564,8 +565,14 @@ function buildCatalogEntries(filters: {
     // aggregate over the chain, so the source is null (same shape as
     // catalog entries, which always carry the field).
     context_window_source: null,
-    available: true,
-    unavailable_reason: null,
+    // Available iff the active chain can serve a request (Phase 10): an
+    // empty chain used to hardcode `available: true` here. The entry stays
+    // listed with an honest flag — same as a catalog row with no key, and
+    // so `models.retrieve` keeps working — with the reason in the same
+    // vocabulary as the named chains ('no_models') and catalog rows
+    // ('no_key').
+    available: autoUsable.usable,
+    unavailable_reason: autoUsable.reason,
   };
   const fusionEntry = {
     id: FUSION_MODEL_ID,
@@ -578,11 +585,13 @@ function buildCatalogEntries(filters: {
     context_window_source: null,
     // Available whenever auto is — fusion routes over the same active
     // chain, so its gate is auto's gate (P2-1 fix, 2026-12-17, user
-    // decision): previously this read the nullable median
-    // (`autoContextWindow != null`), so with no available model carrying
-    // a known window fusion reported a window yet `available: false`.
-    available: true,
-    unavailable_reason: null,
+    // decision; Phase 10 makes the gate real): previously this read the
+    // nullable median (`autoContextWindow != null`), so with no available
+    // model carrying a known window fusion reported a window yet
+    // `available: false`; then it hardcoded `true`, so an empty chain
+    // reported available. Now both read autoChainAvailability().
+    available: autoUsable.usable,
+    unavailable_reason: autoUsable.reason,
   };
 
   return [
