@@ -2996,19 +2996,26 @@ export function visionModelAvailability(): { enabledInChain: number; routable: n
 // the per-model `available` gate in buildModelListing (enabled model +
 // enabled key): getActiveChain already joins `m.enabled = 1`, and a
 // chain-enabled entry is never retired-switched-off (the chain switch IS the
-// retired test), so the key check is the only remaining gate. Cooldown /
-// exhaustion deliberately NOT part of it — that is `execution_status` and the
-// readyNow path, same as per-model `available`. Returns the reason auto
-// would report when it cannot serve, in the same vocabulary as the named
-// chains ('no_models') and catalog rows ('no_key').
-export function autoChainAvailability(): { usable: boolean; reason: 'no_models' | 'no_key' | null } {
-  let chain: ChainRow[];
-  try {
-    chain = resolveRoutingChain('auto').chain;
-  } catch {
-    return { usable: false, reason: 'no_models' }; // no enabled models in the active chain
+// retired test), so the key check is the only remaining gate *relative to
+// availableExpr* — it deliberately does NOT check key health (`status`), key
+// scope, or the custom-endpoint key set, exactly like every per-model row
+// and the named-chain `usable` SQL. Key health / scope is the dynamic
+// signal: `execution_status` (and the readyNow path), not `available`.
+// Callers that already resolved the chain pass it in (null = unresolvable)
+// so the listing does not resolve it twice (round-2 fix).
+export function autoChainAvailability(chain?: ChainRow[] | null): { usable: boolean; reason: 'no_models' | 'no_key' | null } {
+  let rows: ChainRow[];
+  if (chain !== undefined) {
+    if (chain === null) return { usable: false, reason: 'no_models' }; // no enabled models in the active chain
+    rows = chain;
+  } else {
+    try {
+      rows = resolveRoutingChain('auto').chain;
+    } catch {
+      return { usable: false, reason: 'no_models' }; // no enabled models in the active chain
+    }
   }
-  const enabled = chain.filter(entry => entry.enabled === 1);
+  const enabled = rows.filter(entry => entry.enabled === 1);
   if (enabled.length === 0) return { usable: false, reason: 'no_models' };
   const db = getDb();
   const hasKey = enabled.some(entry => db.prepare(

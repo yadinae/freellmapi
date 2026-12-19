@@ -435,9 +435,14 @@ proxyRouter.get(['/models/:id', '/models/*rest'], (req: Request, res: Response) 
 // is OpenAI's `models.retrieve`, which LiteLLM-style gateways and eval
 // harnesses (lm-evaluation-harness, OpenAI SDK `.models.retrieve()`) call
 // before routing; a 404 there breaks those clients even when chat works.
-// The `?available=` / `?execution_status=` filters narrow only the catalog
-// rows — `auto`, `fusion` and the named chains are router entries, not models
-// with keys of their own.
+// The `?available=` / `?execution_status=` filters narrow the catalog rows;
+// `auto`, `fusion` and the named chains are router entries, not models with
+// keys of their own — with one exception (Phase 10, round-2 fix):
+// `?available=true` omits `auto`/`fusion` when the active chain cannot serve
+// at all, since listing an entry flagged `available: false` inside an
+// available-only list contradicts that list's contract. The named chains
+// keep the old exemption (listed with their honest `available` flag either
+// way); the Codex catalog asks for only-available, so it inherits the omit.
 //
 // `readyOnly` is the stored ready-only default (#2051), never a request
 // filter: catalog rows narrow to what the router would dispatch to now, and
@@ -545,7 +550,24 @@ function buildCatalogEntries(filters: {
     }
   };
 
-  const autoUsable = autoChainAvailability();
+  // The active chain, resolved once: it feeds both the static usability
+  // gate below and the readyNow check, so the listing does not resolve it
+  // twice (round-2 fix). Null when the chain has no enabled models.
+  let autoChain: ChainRow[] | null = null;
+  try {
+    autoChain = resolveRoutingChain(AUTO_MODEL_ID).chain;
+  } catch {
+    autoChain = null;
+  }
+  const autoUsable = autoChainAvailability(autoChain);
+  // `auto`/`fusion` are listed when their chain can serve a request right
+  // now (readyNow) — and, under `?available=true` (which the Codex catalog
+  // also asks for), only when the chain can serve at all (round-2 fix):
+  // listing an entry flagged `available: false` inside an available-only
+  // list contradicts that list's contract. Without the filter the entries
+  // stay listed with an honest flag, same as a catalog row with no key.
+  const listAuto = (readyNow == null || (autoChain != null && readyNow.chainReady(autoChain)))
+    && (!filters.onlyAvailable || autoUsable.usable);
   const autoEntry = {
     id: AUTO_MODEL_ID,
     object: 'model',
@@ -596,7 +618,7 @@ function buildCatalogEntries(filters: {
 
   return [
     // `auto` and `fusion` both route over the active chain.
-    ...(chainReady(AUTO_MODEL_ID) ? [autoEntry, fusionEntry] : []),
+    ...(listAuto ? [autoEntry, fusionEntry] : []),
     ...claudeFamilyEntries,
     ...profileRows.filter(p => chainReady(`auto:${p.name.toLowerCase()}`)).map(p => {
       const ctx = advertisedContextWindow(servableContextWindow(JSON.parse(p.ctxs ?? '[]') as (number | null)[]));

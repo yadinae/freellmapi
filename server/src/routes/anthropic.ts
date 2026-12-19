@@ -1745,15 +1745,18 @@ anthropicRouter.get('/models', (req: Request, res: Response, next: NextFunction)
   const listed = readyNow ? available.filter(readyNow.isReady) : available;
   // Phase 10: the static gate comes first — with no enabled model or no
   // enabled key in the active chain, `auto`/`fusion` are not listed at all
-  // (this shape has no `available` field; listing IS the signal). The
-  // readyNow check below ANDs the right-now readiness on top, as before.
-  let autoListed = autoChainAvailability().usable;
+  // (this shape has no `available` field; listing IS the signal). The chain
+  // is resolved once and shared with the readyNow check below, so the
+  // listing does not resolve it twice (round-2 fix).
+  let autoChain: ChainRow[] | null = null;
+  try {
+    autoChain = resolveRoutingChain('auto').chain;
+  } catch {
+    autoChain = null;
+  }
+  let autoListed = autoChainAvailability(autoChain).usable;
   if (readyNow && autoListed) {
-    try {
-      autoListed = readyNow.chainReady(resolveRoutingChain('auto').chain);
-    } catch {
-      autoListed = false; // the active chain has no enabled models
-    }
+    autoListed = autoChain != null && readyNow.chainReady(autoChain);
   }
   const data = [
     // `fusion` routes over the same chain as `auto`, so it is listed with it,
