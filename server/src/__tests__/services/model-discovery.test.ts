@@ -594,6 +594,22 @@ describe('points-priced platforms and decision outputs (Phase 9)', () => {
     expect(m.kind).toBe('audio');
   });
 
+  // Merge review P1: vision INPUT must not suppress a text-free-output or
+  // image-edit verdict — an image-edit model advertises image in and out,
+  // and still cannot answer chat.
+  it('keeps an image-edit model with image in/out modalities off chat', () => {
+    const [m] = parseModelCatalog({
+      data: [{
+        id: 'qwen-image-edit',
+        architecture: { input_modalities: ['text', 'image'], output_modalities: ['image'] },
+      }],
+    });
+    expect(m.vision).toBe(true);
+    expect(m.kind).toBe('image');
+    const [bare] = parseModelCatalog({ data: ['acme/image-edit-vl'] });
+    expect(bare.kind).toBe('image');
+  });
+
   it('treats a numeric string price on a points-priced platform as pts, free', () => {
     const [m] = parseModelCatalog({
       data: [{ id: 'str-price', price: '0.14' }],

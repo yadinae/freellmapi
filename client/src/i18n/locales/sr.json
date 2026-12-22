@@ -103,6 +103,7 @@
     "success": "Успех",
     "failures": "Неуспеси",
     "dismiss": "Одбаци",
+    "undo": "Undo",
     "status": "Статус"
   },
   "settings": {
@@ -189,6 +190,8 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "Prikaži samo modele koji sada mogu da rade",
     "readyOnlyModelsHelp": "Aplikacije koje učitavaju listu modela, poput Open WebUI-ja, vide samo modele koji upravo sada mogu da prime zahtev. Model se ponovo prikazuje čim bude mogao. Aplikacija i dalje može da zatraži celu listu.",
+    "keepPartialAnswers": "Задржи делимичне одговоре",
+    "keepPartialAnswersHelp": "Ако провајдер откаже током стримованог одговора у чету, одговор се завршава досадашњим текстом уместо грешком. Само за /v1/chat/completions.",
     "updateNowSlow": "Траје дуже него обично. Страница се поново учитава када се заврши."
   },
   "models": {
@@ -309,12 +312,14 @@
     "bulkToggle": "Enable or disable every shown model",
     "enableAll": "Enable all",
     "disableAll": "Disable all",
-    "enableAllHint": "Turn on every model shown, then Save",
-    "disableAllHint": "Turn off every model shown, then Save",
-    "tidyEnabledFirst": "Enabled first",
-    "tidyEnabledFirstHint": "Move enabled models above disabled ones, keeping their order",
-    "tidyEnabledFirstConfirm": "Move all enabled models above disabled ones? Order within each group is kept.",
+    "enableAllHint": "Turn on every model shown",
+    "disableAllHint": "Turn off every model shown",
     "enabledOfShown": "{enabled} of {shown} shown models are in the chain",
+    "bulkConfirmEnable": "Enable {count} models shown?",
+    "bulkConfirmDisable": "Disable {count} models shown?",
+    "bulkConfirmScope": "Only the models shown in the list change. All other models stay as they are.",
+    "bulkEnabledDone": "Enabled {count} models.",
+    "bulkDisabledDone": "Disabled {count} models.",
     "egressHeading": "Мрежна рута",
     "egressInherit": "Наследи",
     "egressDirect": "Директна веза",
@@ -331,7 +336,10 @@
     "egressBadgeProxy": "Прокси",
     "egressAccordion": "Подешавања проксија",
     "egressInheritShort": "Наследи ({route})",
-    "aliasMergeLoadFailed": "Сачувани алијаси нису могли да се учитају. Поново учитајте да бисте их уредили."
+    "aliasMergeLoadFailed": "Сачувани алијаси нису могли да се учитају. Поново учитајте да бисте их уредили.",
+    "tidyEnabledFirst": "Enabled first",
+    "tidyEnabledFirstHint": "Move enabled models above disabled ones, keeping their order",
+    "tidyEnabledFirstConfirm": "Move all enabled models above disabled ones? Order within each group is kept."
   },
   "strategies": {
     "explore": "Истражи неизмерене моделе",
@@ -389,9 +397,6 @@
     "minReliabilityFloor": "Minimum reliability floor",
     "minReliabilityFloorHint": "Drop a model from routing once its observed success rate falls below this. 0.8 means 80%. Leave blank to disable — models with too little history are always kept so new models can still be tried. Never empties the whole chain.",
     "minReliabilityFloorOff": "Disabled",
-    "minContextWindow": "Minimum context window (routing pool)",
-    "minContextWindowHint": "Models with a smaller context window than this do not take part in routing at all — this is a global routing-pool gate, not this page's view filter below. Models with an unknown window are unaffected. Off means no limit.",
-    "minContextWindowOff": "Off",
     "providerMomentAttribution": "Attribute rate-limit failures to the provider",
     "providerMomentAttributionHint": "When on, 429s, 5xx errors, timeouts and dropped connections are treated as the provider having a bad minute: they still bench the key, but they no longer count against the model's reliability score. Off by default — leave it off to keep today's scoring.",
     "decision": "Decision",
@@ -409,7 +414,10 @@
     "decisionSetupHelp": "Decision routing asks a free decision model which strategy fits each request. It needs a key for one of these providers. Both have a free tier, no card needed.",
     "decisionAddKey": "Add {provider} key",
     "decisionNoModels": "No decision model is turned on yet. Turn one on under Models → Decision.",
-    "decisionOpenModels": "Open decision models"
+    "decisionOpenModels": "Open decision models",
+    "minContextWindow": "Minimum context window (routing pool)",
+    "minContextWindowHint": "Models with a smaller context window than this do not take part in routing at all — this is a global routing-pool gate, not this page's view filter below. Models with an unknown window are unaffected. Off means no limit.",
+    "minContextWindowOff": "Off"
   },
   "penaltyInspector": {
     "title": "Притисак рутера",
@@ -968,13 +976,6 @@
     "loadFailedTitle": "Аналитика није могла да се учита",
     "loadFailedDescription": "Сервер није одговорио. Ваши подаци су безбедни."
   },
-  "qualityBench": {
-    "title": "Quality bench",
-    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
-    "latestRun": "Latest run",
-    "passed": "Passed",
-    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
-  },
   "logs": {
     "title": "Логови",
     "description": "Лог сервера уживо. Нови уноси стижу док је страница отворена.",
@@ -1251,7 +1252,8 @@
     "lt": "Lietuvių",
     "zh-TW": "中文 (繁體)",
     "pt-PT": "Português (Portugal)",
-    "ka": "ქართული"
+    "ka": "ქართული",
+    "kk": "Қазақша"
   },
   "errors": {
     "boundaryTitle": "Нешто је пошло по злу",
@@ -1527,5 +1529,12 @@
     "keyPausedUntil": "Паузирано до {time}",
     "keyPaused": "Паузирано због ограничења",
     "groupPaused": "{count} паузирано"
+  },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
   }
 }

@@ -103,6 +103,7 @@
     "success": "成功",
     "failures": "失敗",
     "dismiss": "關閉",
+    "undo": "復原",
     "status": "狀態"
   },
   "settings": {
@@ -189,6 +190,8 @@
     "injectSystemDateAlways": "始終",
     "readyOnlyModels": "只列出目前可用的模型",
     "readyOnlyModelsHelp": "載入模型清單的應用程式（例如 Open WebUI）只會看到此刻能接收請求的模型。模型一可用就會重新出現。應用程式仍可要求完整清單。",
+    "keepPartialAnswers": "保留部分回答",
+    "keepPartialAnswersHelp": "串流聊天回覆中途供應商出錯時，以已收到的文字結束回覆，而不是報錯。僅適用於 /v1/chat/completions。",
     "updateNowSlow": "耗時比平常久。完成後頁面會重新載入。"
   },
   "models": {
@@ -309,12 +312,14 @@
     "bulkToggle": "啟用或停用所有顯示的模型",
     "enableAll": "全部啟用",
     "disableAll": "全部停用",
-    "enableAllHint": "啟用所有顯示的模型，然後儲存",
-    "disableAllHint": "停用所有顯示的模型，然後儲存",
-    "tidyEnabledFirst": "生效優先",
-    "tidyEnabledFirstHint": "把生效模型排到禁用模型前面，組內順序不變",
-    "tidyEnabledFirstConfirm": "把所有生效模型移到禁用模型前面？組內順序不變。",
+    "enableAllHint": "啟用所有顯示的模型",
+    "disableAllHint": "停用所有顯示的模型",
     "enabledOfShown": "顯示的 {shown} 個模型中有 {enabled} 個在鏈中",
+    "bulkConfirmEnable": "啟用顯示的 {count} 個模型？",
+    "bulkConfirmDisable": "停用顯示的 {count} 個模型？",
+    "bulkConfirmScope": "只有清單中顯示的模型會改變，其他模型保持不變。",
+    "bulkEnabledDone": "已啟用 {count} 個模型。",
+    "bulkDisabledDone": "已停用 {count} 個模型。",
     "egressHeading": "網路路由",
     "egressInherit": "繼承",
     "egressDirect": "直接連線",
@@ -331,7 +336,10 @@
     "egressBadgeProxy": "代理",
     "egressAccordion": "代理設定",
     "egressInheritShort": "繼承（{route}）",
-    "aliasMergeLoadFailed": "無法載入已儲存的別名。重新載入頁面後再編輯。"
+    "aliasMergeLoadFailed": "無法載入已儲存的別名。重新載入頁面後再編輯。",
+    "tidyEnabledFirst": "生效優先",
+    "tidyEnabledFirstHint": "把生效模型排到禁用模型前面，組內順序不變",
+    "tidyEnabledFirstConfirm": "把所有生效模型移到禁用模型前面？組內順序不變。"
   },
   "strategies": {
     "explore": "探索未測模型",
@@ -389,9 +397,6 @@
     "minReliabilityFloor": "最低可靠性門檻",
     "minReliabilityFloorHint": "模型實際成功率低於此值時不再參與路由。0.8 表示 80%。留空表示關閉——歷史樣本太少的模型始終保留，以便新模型仍有機會被嘗試。不會清空整條候選鏈。",
     "minReliabilityFloorOff": "關閉",
-    "minContextWindow": "最小上下文視窗（路由池）",
-    "minContextWindowHint": "上下文視窗小於該值的模型完全不參與路由——這是全域路由池門檻，不是下方本頁的檢視篩選。視窗未知的模型不受影響。關閉表示不限制。",
-    "minContextWindowOff": "關閉",
     "providerMomentAttribution": "把限流失敗歸因到渠道",
     "providerMomentAttributionHint": "開啟後，429、5xx、逾時和連接中斷會被視為「渠道這一刻不行」：仍會冷卻對應的 key，但不再計入模型的可靠性評分。預設關閉——關閉即保持現有評分行為。",
     "decision": "Decision",
@@ -409,7 +414,10 @@
     "decisionSetupHelp": "Decision routing asks a free decision model which strategy fits each request. It needs a key for one of these providers. Both have a free tier, no card needed.",
     "decisionAddKey": "Add {provider} key",
     "decisionNoModels": "No decision model is turned on yet. Turn one on under Models → Decision.",
-    "decisionOpenModels": "Open decision models"
+    "decisionOpenModels": "Open decision models",
+    "minContextWindow": "最小上下文視窗（路由池）",
+    "minContextWindowHint": "上下文視窗小於該值的模型完全不參與路由——這是全域路由池門檻，不是下方本頁的檢視篩選。視窗未知的模型不受影響。關閉表示不限制。",
+    "minContextWindowOff": "關閉"
   },
   "penaltyInspector": {
     "title": "路由壓力",
@@ -968,13 +976,6 @@
     "loadFailedTitle": "無法載入分析資料",
     "loadFailedDescription": "伺服器沒有回應。你的資料是安全的。"
   },
-  "qualityBench": {
-    "title": "質量微基準",
-    "noRuns": "尚無基準運行，每週一 02:00 UTC 運行。",
-    "latestRun": "最近一次運行",
-    "passed": "通過",
-    "allFailStreak": "連續兩輪全部任務失敗——請先檢查再信任該模型。"
-  },
   "logs": {
     "title": "日誌",
     "description": "即時伺服器日誌。頁面開啟期間會持續接收新項目。",
@@ -1251,7 +1252,8 @@
     "lt": "Lietuvių",
     "zh-TW": "中文 (繁體)",
     "pt-PT": "Português (Portugal)",
-    "ka": "ქართული"
+    "ka": "ქართული",
+    "kk": "Қазақша"
   },
   "errors": {
     "boundaryTitle": "發生錯誤",
@@ -1527,5 +1529,12 @@
     "keyPausedUntil": "暫停至 {time}",
     "keyPaused": "因免費額度暫停",
     "groupPaused": "{count} 個已暫停"
+  },
+  "qualityBench": {
+    "title": "質量微基準",
+    "noRuns": "尚無基準運行，每週一 02:00 UTC 運行。",
+    "latestRun": "最近一次運行",
+    "passed": "通過",
+    "allFailStreak": "連續兩輪全部任務失敗——請先檢查再信任該模型。"
   }
 }

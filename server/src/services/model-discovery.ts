@@ -359,29 +359,34 @@ const KIND_ID_MARKERS: ReadonlyArray<readonly [DiscoveredModelKind, RegExp]> = [
   ['embedding', /retriev/],
   ['embedding', /clip$/],
   ['embedding', /^gliner\d*$/],
-  // Speech-to-text families.
+  // Speech-to-text families. `asr`/`stt` also appear glued to a brand token
+  // ("XingChenASR"), which the per-token split never yields as a bare word.
   ['transcription', /^whisper$/],
   ['transcription', /^(asr|stt)$/],
+  ['transcription', /asr$/],
+  ['transcription', /stt$/],
   ['transcription', /^transcri(be|ption)$/],
   ['transcription', /^sensevoice(small|large)?$/],
   ['transcription', /^voxtral$/],
-  // Text-to-speech families.
+  // Text-to-speech families. `tts` is often glued to a brand ("IndexTTS2").
   ['audio', /^tts$/],
+  ['audio', /tts\d*$/],
   ['audio', /^cosyvoice\d*$/],
   // Video generation families only (Phase 6 review P2-2): Wan2.2's own tokens
   // (`wan2`, `t2v`, `i2v`) plus named generation families (HunyuanVideo,
-  // LTX-Video, CogVideo, Sora, Kling, ...). A bare `video` token used to
-  // count, but video-UNDERSTANDING chat models carry it too (VideoLLaMA3,
-  // InternVideo2-Chat) and were wrongly excluded as media — a wrong "video"
-  // verdict hides a working chat model, which is worse than a missed
-  // generation model (chat is the default; it 404s once and retires).
+  // CogVideo). A bare `video` token used to count, but video-UNDERSTANDING
+  // chat models carry it too (VideoLLaMA3, InternVideo2-Chat) and were
+  // wrongly excluded as media — a wrong "video" verdict hides a working chat
+  // model, which is worse than a missed generation model (chat is the
+  // default; it 404s once and retires). Brand names (Sora, Kling, ...) live
+  // in the brand tier below so a modality word beats them
+  // ("kling-image-3" is an image model).
   ['video', /^wan\d*$/],
   ['video', /^[ti]2v$/],
   ['video', /^hunyuanvideo$/],
   ['video', /^cogvideo\w*$/],
   ['video', /^videogen\w*$/],
   ['video', /^video[-_]?gen\w*$/],
-  ['video', /^(sora|kling|pika|veo|mochi|vidu|hailuo|ltx|runway)$/],
   // Image generation: diffusion/SD/FLUX/DALL-E/Kolors families. `sd` only as a
   // whole token with optional xl/digits (sd3, sdxl, sd35) so `sdk` stays out.
   ['image', /^diffusion$/],
@@ -393,6 +398,33 @@ const KIND_ID_MARKERS: ReadonlyArray<readonly [DiscoveredModelKind, RegExp]> = [
   ['image', /^imagen\d*$/],
   ['image', /^photomaker(v\d+)?$/],
 ];
+
+// Weaker evidence, tried only when no marker above matched ANY token of the id.
+// First the bare `image` word (gpt-5-image-mini, agnes-image-2.7): it must not
+// beat a `video` token later in the same id ("minimax-...-image-to-video").
+// Then brand names with no modality word at all. A brand that ships both image
+// and video models (Luma: Photon / Ray) is left out, and a modality word beats
+// a brand ("kling-image-3" is an image model).
+const KIND_ID_WORD_MARKERS: ReadonlyArray<readonly [DiscoveredModelKind, RegExp]> = [
+  ['image', /^images?$/],
+];
+const KIND_ID_BRAND_MARKERS: ReadonlyArray<readonly [DiscoveredModelKind, RegExp]> = [
+  ['video', /^kling\d*$/],
+  ['video', /^seedance\d*$/],
+  ['video', /^sora\d*$/],
+  ['video', /^veo\d*$/],
+  ['video', /^pika\d*$/],
+  ['video', /^hailuo\d*$/],
+  ['video', /^runway$/],
+  // Phase 6 generation families upstream's brand tier lacks; same tier, so a
+  // modality word still beats the brand ("mochi-image" would be image).
+  ['video', /^(mochi|vidu|ltx)\d*$/],
+  ['image', /^seedream\d*$/],
+  ['image', /^midjourney$/],
+  ['image', /^ideogram\d*$/],
+  ['image', /^recraft\d*$/],
+];
+const KIND_ID_MARKER_TIERS = [KIND_ID_MARKERS, KIND_ID_WORD_MARKERS, KIND_ID_BRAND_MARKERS] as const;
 
 // Upstream type metadata beats the id when it exists: a few relays ship a
 // `type`/`task`/`object` per entry ("embedding", "text-to-image", ...). OpenAI's
@@ -406,19 +438,31 @@ const KIND_METADATA_VALUES: ReadonlyArray<readonly [DiscoveredModelKind, RegExp]
   ['image', /(text-?to-?image|image-?generation|diffusion|^images?$)/],
 ];
 
+/** Image-editing models name the task, not a family: "Qwen-Image-Edit"
+ *  ships no type metadata, and neither token alone is a marker ('image'
+ *  is a VL input word, 'edit' is generic) — the pair is the signal. */
+function isImageEditId(id: string): boolean {
+  return /(^|[^a-z0-9])image[-_]?edit([^a-z0-9]|$)/.test(id.toLowerCase());
+}
+
 /** The model's kind read off its id, for upstreams that advertise no usable
  *  type metadata (#1051). Returns a kind or undefined and never 'chat': absence
  *  of a marker is not evidence of anything, and chat stays the default. */
 export function classifyModelId(id: string): DiscoveredModelKind | undefined {
   const lower = id.toLowerCase();
-  // Image-editing models name the task, not a family: "Qwen-Image-Edit"
-  // ships no type metadata, and neither token alone is a marker ('image'
-  // is a VL input word, 'edit' is generic) — the pair is the signal.
-  // Matched on the whole id, before the per-token loop below.
-  if (/(^|[^a-z0-9])image[-_]?edit([^a-z0-9]|$)/.test(lower)) return 'image';
-  for (const token of lower.split(/[^a-z0-9]+/)) {
-    for (const [kind, pattern] of KIND_ID_MARKERS) {
-      if (pattern.test(token)) return kind;
+  // Whole-id task pairs, matched before the per-token loop: image-edit
+  // (above), and image/text-to-video generation — the bare `image` word
+  // tier must not read "minimax-...-image-to-video" as an image model,
+  // and a bare `video` token stays unmarked so video-understanding chat
+  // models (VideoLLaMA3) are not excluded as media (Phase 6).
+  if (isImageEditId(id)) return 'image';
+  if (/(^|[^a-z0-9])(image|text)[-_]?to[-_]?video([^a-z0-9]|$)/.test(lower)) return 'video';
+  const tokens = lower.split(/[^a-z0-9]+/);
+  for (const markers of KIND_ID_MARKER_TIERS) {
+    for (const token of tokens) {
+      for (const [kind, pattern] of markers) {
+        if (pattern.test(token)) return kind;
+      }
     }
   }
   return undefined;
@@ -479,6 +523,16 @@ export function isRouterModelId(id: string): boolean {
   if (modelTokens.length === 0) return false;
   const edge = [modelTokens[0]!, modelTokens[modelTokens.length - 1]!];
   return edge.some(t => ROUTER_EDGE_TOKENS.some(p => p.test(t)));
+}
+
+/** A vision verdict keeps a model on chat unless its kind is one a chat model
+ *  can never be. "LLaVA-NeXT-Video" is a chat model that watches video, and
+ *  OpenRouter's gemini-*-image answers on /chat/completions, so vision still
+ *  beats video and image (#1051). An embedding, speech-to-text or speech model
+ *  that carries a VL token ("Qwen3-VL-Embedding-8B") can only 400 on chat. */
+function kindDespiteVision(kind: DiscoveredModelKind | undefined, vision: boolean | undefined): DiscoveredModelKind | undefined {
+  if (vision === true && (kind === 'video' || kind === 'image')) return undefined;
+  return kind;
 }
 
 function kindFromMetadata(record: Record<string, unknown>): DiscoveredModelKind | undefined {
@@ -559,10 +613,11 @@ function toDiscovered(entry: unknown, platform?: string): DiscoveredModel | null
     const bare: DiscoveredModel = { id, ownedBy: null };
     const bareVision = visionFromId(id);
     if (bareVision !== undefined) bare.vision = bareVision;
-    // A non-chat kind verdict wins over a vision verdict when both fire
-    // from the id (see the record path below): NeMo Retriever VLM carries
-    // both and is a retriever, not a chat model.
-    const bareKind = classifyModelId(id);
+    // An embedding/speech family outranks the VL token (`Qwen3-VL-Embedding-8B`);
+    // see kindDespiteVision. The image-edit pair is exempt from that
+    // suppression: it names a task that cannot answer chat, and a VL token
+    // alongside it (`...-image-edit-vl`) is image INPUT, not chat ability.
+    const bareKind = isImageEditId(id) ? 'image' : kindDespiteVision(classifyModelId(id), bareVision);
     if (bareKind !== undefined) bare.kind = bareKind;
     if (isRouterModelId(id)) bare.router = true;
     return bare;
@@ -585,12 +640,18 @@ function toDiscovered(entry: unknown, platform?: string): DiscoveredModel | null
   // `??` not `||`: an upstream that explicitly says false keeps saying false.
   const vision = visionOf(record) ?? visionFromId(id);
   if (vision !== undefined) model.vision = vision;
-  // A non-chat kind verdict wins over a vision verdict when both fire. The
-  // kind marker says what the model DOES (retrieve, embed, generate images),
-  // the vision marker only says it takes images in — NeMo Retriever VLM
-  // carries both and is a retriever, not a chat model (Phase 6). A VL chat
-  // model has no kind marker, so it still stays a chat model that sees (#1051).
-  const kind = kindFromMetadata(record) ?? kindFromOutput(record) ?? classifyModelId(id);
+  // Metadata wins over the id, then the output modalities (Phase 9), then
+  // the id itself. A VL model is a chat model that sees (#1051), but an
+  // embedding/speech family that carries a VL token is not: see
+  // kindDespiteVision. Two verdicts are exempt from that suppression
+  // because they prove the model cannot answer chat regardless of vision
+  // INPUT: a text-free output (kindFromOutput — an image-edit model
+  // advertises image in AND image out) and the image-edit id pair.
+  const metaKind = kindFromMetadata(record);
+  const kind = metaKind !== undefined
+    ? kindDespiteVision(metaKind, vision)
+    : kindFromOutput(record)
+      ?? (isImageEditId(id) ? 'image' : kindDespiteVision(classifyModelId(id), vision));
   if (kind !== undefined) model.kind = kind;
   if (isRouterModelId(id) || isDecisionOutput(record)) model.router = true;
   return model;

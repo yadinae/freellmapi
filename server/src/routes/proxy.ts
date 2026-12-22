@@ -27,7 +27,8 @@ import { resolveTaskType } from '../lib/task-type.js';
 import { normalizeMessageImages } from '../lib/image-normalize.js';
 import { repairToolArguments, toolSchemaMap } from '../lib/tool-args.js';
 import { invalidToolArgumentsError, invalidToolCallReasons, isToolArgumentValidationEnabled } from '../lib/tool-validate.js';
-import { sanitizeProviderErrorMessage } from '../lib/error-redaction.js';
+import { isGracefulMidstreamCloseEnabled } from '../lib/graceful-midstream.js';
+import { midStreamErrorMessage, sanitizeProviderErrorMessage } from '../lib/error-redaction.js';
 import { rescueInlineToolCalls, startsWithDialectMarker, couldBecomeDialectMarker, containsDialectMarker } from '../lib/tool-call-rescue.js';
 import { ToolCallAccumulator } from '../lib/tool-call-accumulator.js';
 import { getContextHandoffMode, recordIncomingMessages, maybeInjectContextHandoff, recordSuccessfulModel, hasPriorModel, HANDOFF_MAX_TOKENS } from '../services/context-handoff.js';
@@ -51,6 +52,7 @@ import { claudeFamilyDiscoveryEntries, resolveListedClaudeAlias } from '../servi
 import { compressRequest, formatCompressionHeader } from '../services/compression/pipeline.js';
 import { applyDecisionRouting, routingStrategyHeader } from '../services/routing-decision.js';
 import { startStreamKeepalive, streamKeepaliveMs } from '../lib/stream-keepalive.js';
+import { emptyCompletionError, isReasoningOnlyEmptyCompletion } from '../lib/empty-turn.js';
 
 export const proxyRouter = Router();
 
@@ -763,7 +765,6 @@ proxyRouter.get('/usage', (req: Request, res: Response) => {
 });
 
 
-const MAX_RETRIES = 20;
 
 // Echo-tolerant tool calls: agents replay OUR responses back as history, and
 // not all of them preserve the strict OpenAI shape. `type` may be dropped
@@ -1744,7 +1745,6 @@ proxyRouter.post('/completions', async (req: Request, res: Response) => {
   // shared; only the text_completion request/stream translation lives here.
   try {
   await runFallbackLoop({
-    maxRetries: MAX_RETRIES,
     state,
     attemptLog,
     logIdentity: { surface: 'legacy completions', requestId: requestGroupId, requestedModel: requestedModelLabel },
@@ -1788,6 +1788,7 @@ proxyRouter.post('/completions', async (req: Request, res: Response) => {
         let headerSent = false;
         let ttfbMs: number | null = null;
         let sawText = false;
+        let sawReasoning = '';
         let upstreamFinish: string | null = null;
         const buffered: unknown[] = [];
 
@@ -1838,6 +1839,7 @@ proxyRouter.post('/completions', async (req: Request, res: Response) => {
             // ttfb must count the first token of ANY kind — otherwise the speed
             // shown is the thinking tail, or NULL when headers never flush.
             const reasoning = streamReasoningText(chunk);
+            if (!sawText && reasoning.length > 0) sawReasoning += reasoning;
             if (ttfbMs === null && (text.length > 0 || reasoning.length > 0)) {
               ttfbMs = Date.now() - start;
             }
@@ -1871,10 +1873,8 @@ proxyRouter.post('/completions', async (req: Request, res: Response) => {
             // finish_reason 'length' means the model spent the whole output
             // budget before any visible text (hidden reasoning) — fail over,
             // but skip the cooldown/penalty: not a provider-health signal.
-            throw Object.assign(
-              new Error(`empty completion from ${route.displayName} (legacy stream produced no text)`),
-              upstreamFinish === 'length' ? { skipBench: true } : {},
-            );
+            // Reasoning-only skips the model for this request (#2519).
+            throw emptyCompletionError(route.displayName, { reasoning: sawReasoning, finishReason: upstreamFinish, detail: 'legacy stream produced no text' });
           }
 
           flushHeaders();
@@ -1906,7 +1906,7 @@ proxyRouter.post('/completions', async (req: Request, res: Response) => {
           // try the next provider on the same open SSE stream (#2217).
           if (headerSent) {
             console.error(`[Proxy] Mid-stream legacy completion error from ${route.displayName}:`, streamErr.message);
-            const payload = { error: { message: `Provider error (${route.displayName}): stream interrupted`, type: 'stream_error' } };
+            const payload = { error: { message: midStreamErrorMessage(route.displayName, streamErr), type: 'stream_error' } };
             writeOpenAiSseError(res, payload);
             traceRouteEvent('Proxy', {
               event: 'fail',
@@ -1936,10 +1936,7 @@ proxyRouter.post('/completions', async (req: Request, res: Response) => {
       if (!text) {
         // finish_reason 'length' = output budget consumed by hidden reasoning
         // before any visible text: fail over without a cooldown/penalty.
-        throw Object.assign(
-          new Error(`empty completion from ${route.displayName}`),
-          result.choices?.[0]?.finish_reason === 'length' ? { skipBench: true } : {},
-        );
+        throw emptyCompletionError(route.displayName, { reasoning: completionReasoningText(result), finishReason: result.choices?.[0]?.finish_reason });
       }
       // #809: a bare "safe"/"unsafe" classification word from a relay is an
       // upstream filter, not the requested model — fail over like an empty
@@ -2825,7 +2822,6 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
   if (routingPick && !res.headersSent) res.setHeader('X-FreeLLM-Routing-Strategy', routingStrategyHeader(routingPick));
 
   await runFallbackLoop({
-    maxRetries: MAX_RETRIES,
     state,
     attemptLog,
     requireVision: hasImage,
@@ -2991,6 +2987,27 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
           res.write(frame);
         };
 
+        // Opt-in compatibility mode (#2370): close a text-only interrupted stream as
+        // a valid truncated completion. Never do this with buffered tool calls,
+        // because that could expose an incomplete invocation as a finished turn.
+        // Visible text must have reached the client ('passthrough'): after a
+        // #1642 reasoning-only commit, or with text still held (dialect/json),
+        // a "length" close would deliver an empty answer as if it were final.
+        const finishMidstreamGracefully = (): boolean => {
+          if (
+            !headerSent
+            || mode !== 'passthrough'
+            || toolCallAcc.entries().length > 0
+            || !isGracefulMidstreamCloseEnabled()
+          ) return false;
+          writeChunk(mkChunk({}, 'length'));
+          try {
+            res.write('data: [DONE]\n\n');
+            res.end();
+          } catch { /* socket gone */ }
+          return true;
+        };
+
         try {
           const gen = route.provider.streamChatCompletion(
             route.apiKey, outboundMessages, route.modelId,
@@ -3020,8 +3037,8 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
               const msg = anyChunk.error.message ?? JSON.stringify(anyChunk.error).slice(0, 200);
               if (!headerSent) throw new Error(`in-band provider error from ${route.displayName}: ${msg}`);
               console.error(`[Proxy] In-band error frame from ${route.displayName} mid-stream:`, msg);
-              writeChunk({ error: { message: `Provider error (${route.displayName}): ${sanitizeProviderErrorMessage(String(msg))}`, type: 'stream_error' } });
-              try { res.write('data: [DONE]\n\n'); res.end(); } catch { /* socket gone */ }
+              if (!finishMidstreamGracefully()) writeChunk({ error: { message: `Provider error (${route.displayName}): ${sanitizeProviderErrorMessage(String(msg))}`, type: 'stream_error' } });
+              if (!res.writableEnded) try { res.write('data: [DONE]\n\n'); res.end(); } catch { /* socket gone */ }
               traceRouteEvent('Proxy', {
                 event: 'fail',
                 requestId: requestGroupId,
@@ -3208,10 +3225,9 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
             // finish_reason 'length' = the model spent the whole output budget
             // on hidden reasoning before any visible text: fail over, but skip
             // the cooldown/penalty (not a provider-health signal).
-            throw Object.assign(
-              new Error(`empty completion from ${route.displayName} (stream produced no content and no tool calls)`),
-              upstreamFinish === 'length' ? { skipBench: true } : {},
-            );
+            // Reasoning-only skips the model for this request and may fail
+            // over even after a #1642 commit: no answer went out (#2519).
+            throw emptyCompletionError(route.displayName, { reasoning: streamReasoning, finishReason: upstreamFinish, detail: 'stream produced no content and no tool calls' });
           }
           // #809: a bare "safe"/"unsafe" classification word streamed by a
           // relay is an upstream filter, not the requested model — fail over
@@ -3354,13 +3370,16 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
           if (isClientAbortError(streamErr)) throw streamErr;
           // headerSent = real content went out. If only early keep-alive
           // headers + comments went out, throw so the fallback loop can still
-          // try the next provider on the same open SSE stream (#2217).
-          if (headerSent) {
+          // try the next provider on the same open SSE stream (#2217). The
+          // same holds for a reasoning-only turn after a #1642 commit: the
+          // client saw thinking, never an answer, so the next model answers
+          // on this stream instead of ending it with an error (#2519).
+          if (headerSent && !isReasoningOnlyEmptyCompletion(streamErr)) {
             // Mid-stream error after real payload reached the client — finish
             // the SSE response honestly instead of leaving the client hanging.
             console.error(`[Proxy] Mid-stream error from ${route.displayName}:`, streamErr.message);
-            const payload = { error: { message: `Provider error (${route.displayName}): stream interrupted`, type: 'stream_error' } };
-            writeOpenAiSseError(res, payload);
+            const payload = { error: { message: midStreamErrorMessage(route.displayName, streamErr), type: 'stream_error' } };
+            if (!finishMidstreamGracefully()) writeOpenAiSseError(res, payload);
             traceRouteEvent('Proxy', {
               event: 'fail',
               requestId: requestGroupId,
@@ -3411,10 +3430,8 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
           // hidden reasoning before any visible text (observed live: 5 of 11
           // hops in one chain). Still fail over, but skipBench tells the shared
           // loop not to cooldown/penalize a healthy model for a truncated turn.
-          throw Object.assign(
-            new Error(`empty completion from ${route.displayName}`),
-            result.choices?.[0]?.finish_reason === 'length' ? { skipBench: true } : {},
-          );
+          // Reasoning-only skips the model for this request (#2519).
+          throw emptyCompletionError(route.displayName, { reasoning: completionReasoningText(result), finishReason: result.choices?.[0]?.finish_reason });
         }
         // #809: a bare "safe"/"unsafe" classification word from a relay is an
         // upstream filter, not the requested model — fail over like an empty

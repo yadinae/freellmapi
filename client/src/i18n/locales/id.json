@@ -103,6 +103,7 @@
     "success": "Sukses",
     "failures": "Kegagalan",
     "dismiss": "Singkirkan",
+    "undo": "Urungkan",
     "status": "Status"
   },
   "settings": {
@@ -189,6 +190,8 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "Hanya tampilkan model yang bisa berjalan sekarang",
     "readyOnlyModelsHelp": "Aplikasi yang memuat daftar model, seperti Open WebUI, hanya melihat model yang bisa menerima permintaan saat ini. Model muncul lagi begitu bisa. Aplikasi tetap bisa meminta daftar lengkap.",
+    "keepPartialAnswers": "Simpan jawaban sebagian",
+    "keepPartialAnswersHelp": "Jika penyedia gagal saat balasan chat sedang di-stream, balasan berakhir dengan teks yang sudah diterima, bukan galat. Hanya untuk /v1/chat/completions.",
     "updateNowSlow": "Butuh waktu lebih lama dari biasanya. Halaman dimuat ulang setelah selesai."
   },
   "models": {
@@ -309,12 +312,14 @@
     "bulkToggle": "Aktifkan atau nonaktifkan semua model yang tampil",
     "enableAll": "Aktifkan semua",
     "disableAll": "Nonaktifkan semua",
-    "enableAllHint": "Aktifkan semua model yang tampil, lalu simpan",
-    "disableAllHint": "Nonaktifkan semua model yang tampil, lalu simpan",
-    "tidyEnabledFirst": "Enabled first",
-    "tidyEnabledFirstHint": "Move enabled models above disabled ones, keeping their order",
-    "tidyEnabledFirstConfirm": "Move all enabled models above disabled ones? Order within each group is kept.",
+    "enableAllHint": "Aktifkan semua model yang tampil",
+    "disableAllHint": "Nonaktifkan semua model yang tampil",
     "enabledOfShown": "{enabled} dari {shown} model yang tampil ada di rantai",
+    "bulkConfirmEnable": "Aktifkan {count} model yang tampil?",
+    "bulkConfirmDisable": "Nonaktifkan {count} model yang tampil?",
+    "bulkConfirmScope": "Hanya model yang tampil di daftar yang berubah. Model lain tetap sama.",
+    "bulkEnabledDone": "{count} model diaktifkan.",
+    "bulkDisabledDone": "{count} model dinonaktifkan.",
     "egressHeading": "Rute jaringan",
     "egressInherit": "Warisi",
     "egressDirect": "Koneksi langsung",
@@ -331,7 +336,10 @@
     "egressBadgeProxy": "Proxy",
     "egressAccordion": "Pengaturan proxy",
     "egressInheritShort": "Warisi ({route})",
-    "aliasMergeLoadFailed": "Tidak dapat memuat alias tersimpan. Muat ulang untuk mengeditnya."
+    "aliasMergeLoadFailed": "Tidak dapat memuat alias tersimpan. Muat ulang untuk mengeditnya.",
+    "tidyEnabledFirst": "Enabled first",
+    "tidyEnabledFirstHint": "Move enabled models above disabled ones, keeping their order",
+    "tidyEnabledFirstConfirm": "Move all enabled models above disabled ones? Order within each group is kept."
   },
   "strategies": {
     "explore": "Jelajahi model yang belum terukur",
@@ -389,9 +397,6 @@
     "minReliabilityFloor": "Minimum reliability floor",
     "minReliabilityFloorHint": "Drop a model from routing once its observed success rate falls below this. 0.8 means 80%. Leave blank to disable — models with too little history are always kept so new models can still be tried. Never empties the whole chain.",
     "minReliabilityFloorOff": "Disabled",
-    "minContextWindow": "Minimum context window (routing pool)",
-    "minContextWindowHint": "Models with a smaller context window than this do not take part in routing at all — this is a global routing-pool gate, not this page's view filter below. Models with an unknown window are unaffected. Off means no limit.",
-    "minContextWindowOff": "Off",
     "providerMomentAttribution": "Attribute rate-limit failures to the provider",
     "providerMomentAttributionHint": "When on, 429s, 5xx errors, timeouts and dropped connections are treated as the provider having a bad minute: they still bench the key, but they no longer count against the model's reliability score. Off by default — leave it off to keep today's scoring.",
     "decision": "Decision",
@@ -409,7 +414,10 @@
     "decisionSetupHelp": "Decision routing asks a free decision model which strategy fits each request. It needs a key for one of these providers. Both have a free tier, no card needed.",
     "decisionAddKey": "Add {provider} key",
     "decisionNoModels": "No decision model is turned on yet. Turn one on under Models → Decision.",
-    "decisionOpenModels": "Open decision models"
+    "decisionOpenModels": "Open decision models",
+    "minContextWindow": "Minimum context window (routing pool)",
+    "minContextWindowHint": "Models with a smaller context window than this do not take part in routing at all — this is a global routing-pool gate, not this page's view filter below. Models with an unknown window are unaffected. Off means no limit.",
+    "minContextWindowOff": "Off"
   },
   "penaltyInspector": {
     "title": "Tekanan router",
@@ -968,13 +976,6 @@
     "loadFailedTitle": "Tidak dapat memuat analitik",
     "loadFailedDescription": "Server tidak menjawab. Data Anda aman."
   },
-  "qualityBench": {
-    "title": "Quality bench",
-    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
-    "latestRun": "Latest run",
-    "passed": "Passed",
-    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
-  },
   "logs": {
     "title": "Log",
     "description": "Log server langsung. Entri baru terus masuk selama halaman ini terbuka.",
@@ -1251,7 +1252,8 @@
     "lt": "Lietuvių",
     "zh-TW": "中文 (繁體)",
     "pt-PT": "Português (Portugal)",
-    "ka": "ქართული"
+    "ka": "ქართული",
+    "kk": "Қазақша"
   },
   "errors": {
     "boundaryTitle": "Ada yang tidak beres",
@@ -1527,5 +1529,12 @@
     "keyPausedUntil": "Dijeda hingga {time}",
     "keyPaused": "Dijeda karena batas gratis",
     "groupPaused": "{count} dijeda"
+  },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
   }
 }

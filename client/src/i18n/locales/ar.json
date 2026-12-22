@@ -103,6 +103,7 @@
     "success": "النجاح",
     "failures": "الفشل",
     "dismiss": "استبعاد",
+    "undo": "تراجع",
     "status": "الحالة"
   },
   "settings": {
@@ -189,6 +190,8 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "عرض النماذج الجاهزة الآن فقط",
     "readyOnlyModelsHelp": "التطبيقات التي تحمّل قائمة النماذج، مثل Open WebUI، ترى فقط النماذج التي يمكنها استقبال طلب الآن. يظهر النموذج مجددًا فور أن يصبح جاهزًا. ولا يزال بإمكان التطبيق طلب القائمة الكاملة.",
+    "keepPartialAnswers": "الاحتفاظ بالإجابات الجزئية",
+    "keepPartialAnswersHelp": "إذا فشل مزوّد أثناء رد محادثة متدفق، ينتهي الرد بالنص الذي وصل حتى الآن بدلًا من خطأ. فقط لـ /v1/chat/completions.",
     "updateNowSlow": "يستغرق وقتًا أطول من المعتاد. ستُعاد تحميل الصفحة عند الانتهاء."
   },
   "models": {
@@ -309,12 +312,14 @@
     "bulkToggle": "تفعيل أو تعطيل كل النماذج المعروضة",
     "enableAll": "تفعيل الكل",
     "disableAll": "تعطيل الكل",
-    "enableAllHint": "فعّل كل النماذج المعروضة ثم احفظ",
-    "disableAllHint": "عطّل كل النماذج المعروضة ثم احفظ",
-    "tidyEnabledFirst": "Enabled first",
-    "tidyEnabledFirstHint": "Move enabled models above disabled ones, keeping their order",
-    "tidyEnabledFirstConfirm": "Move all enabled models above disabled ones? Order within each group is kept.",
+    "enableAllHint": "فعّل كل النماذج المعروضة",
+    "disableAllHint": "عطّل كل النماذج المعروضة",
     "enabledOfShown": "{enabled} من {shown} من النماذج المعروضة داخل السلسلة",
+    "bulkConfirmEnable": "تفعيل {count} من النماذج المعروضة؟",
+    "bulkConfirmDisable": "تعطيل {count} من النماذج المعروضة؟",
+    "bulkConfirmScope": "تتغير النماذج المعروضة في القائمة فقط. تبقى كل النماذج الأخرى كما هي.",
+    "bulkEnabledDone": "تم تفعيل {count} من النماذج.",
+    "bulkDisabledDone": "تم تعطيل {count} من النماذج.",
     "egressHeading": "مسار الشبكة",
     "egressInherit": "الافتراضي",
     "egressDirect": "اتصال مباشر",
@@ -331,7 +336,10 @@
     "egressBadgeProxy": "وكيل",
     "egressAccordion": "إعدادات الوكيل",
     "egressInheritShort": "الافتراضي ({route})",
-    "aliasMergeLoadFailed": "تعذّر تحميل الأسماء المستعارة المحفوظة. أعد التحميل لتعديلها."
+    "aliasMergeLoadFailed": "تعذّر تحميل الأسماء المستعارة المحفوظة. أعد التحميل لتعديلها.",
+    "tidyEnabledFirst": "Enabled first",
+    "tidyEnabledFirstHint": "Move enabled models above disabled ones, keeping their order",
+    "tidyEnabledFirstConfirm": "Move all enabled models above disabled ones? Order within each group is kept."
   },
   "strategies": {
     "explore": "استكشاف النماذج غير المقيسة",
@@ -389,9 +397,6 @@
     "minReliabilityFloor": "الحد الأدنى للموثوقية",
     "minReliabilityFloorHint": "يستبعد النموذج من التوجيه عندما تنخفض نسبة نجاحه المرصودة دون هذه القيمة. 0.8 تعني 80٪. اتركه فارغًا للتعطيل — تُحفظ دائمًا النماذج ذات السجلّ القليل حتى تظل النماذج الجديدة قابلة للتجربة. لا يُفرِّغ السلسلة كاملة أبدًا.",
     "minReliabilityFloorOff": "معطّل",
-    "minContextWindow": "Minimum context window (routing pool)",
-    "minContextWindowHint": "Models with a smaller context window than this do not take part in routing at all — this is a global routing-pool gate, not this page's view filter below. Models with an unknown window are unaffected. Off means no limit.",
-    "minContextWindowOff": "Off",
     "providerMomentAttribution": "Attribute rate-limit failures to the provider",
     "providerMomentAttributionHint": "When on, 429s, 5xx errors, timeouts and dropped connections are treated as the provider having a bad minute: they still bench the key, but they no longer count against the model's reliability score. Off by default — leave it off to keep today's scoring.",
     "decision": "Decision",
@@ -409,7 +414,10 @@
     "decisionSetupHelp": "Decision routing asks a free decision model which strategy fits each request. It needs a key for one of these providers. Both have a free tier, no card needed.",
     "decisionAddKey": "Add {provider} key",
     "decisionNoModels": "No decision model is turned on yet. Turn one on under Models → Decision.",
-    "decisionOpenModels": "Open decision models"
+    "decisionOpenModels": "Open decision models",
+    "minContextWindow": "Minimum context window (routing pool)",
+    "minContextWindowHint": "Models with a smaller context window than this do not take part in routing at all — this is a global routing-pool gate, not this page's view filter below. Models with an unknown window are unaffected. Off means no limit.",
+    "minContextWindowOff": "Off"
   },
   "penaltyInspector": {
     "title": "ضغط جهاز التوجيه",
@@ -968,13 +976,6 @@
     "loadFailedTitle": "تعذّر تحميل التحليلات",
     "loadFailedDescription": "لم يستجب الخادم. بياناتك آمنة."
   },
-  "qualityBench": {
-    "title": "Quality bench",
-    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
-    "latestRun": "Latest run",
-    "passed": "Passed",
-    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
-  },
   "logs": {
     "title": "السجلات",
     "description": "سجل الخادم المباشر. تصل الإدخالات الجديدة تباعًا ما دامت الصفحة مفتوحة.",
@@ -1251,7 +1252,8 @@
     "lt": "Lietuvių",
     "zh-TW": "中文 (繁體)",
     "pt-PT": "Português (Portugal)",
-    "ka": "ქართული"
+    "ka": "ქართული",
+    "kk": "Қазақша"
   },
   "errors": {
     "boundaryTitle": "حدث خطأ ما",
@@ -1527,5 +1529,12 @@
     "keyPausedUntil": "متوقف حتى {time}",
     "keyPaused": "متوقف بسبب الحدود المجانية",
     "groupPaused": "{count} متوقف"
+  },
+  "qualityBench": {
+    "title": "Quality bench",
+    "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
+    "latestRun": "Latest run",
+    "passed": "Passed",
+    "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
   }
 }

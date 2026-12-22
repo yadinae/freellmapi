@@ -120,6 +120,25 @@ function getSwitchByName(name: string): HTMLButtonElement {
   return found
 }
 
+// Stage a reorder edit via jump-to-rank (#1317) — the staging path that
+// remains after upstream #2498 made bulk enable/disable write immediately
+// (confirm + undo) instead of staging behind the Save bar. Ranks are only
+// editable in manual (priority) strategy.
+async function stageReorder(fromRank: number, toRank: number) {
+  const rankButton = [...container.querySelectorAll('button')]
+    .find(b => b.getAttribute('aria-label') === 'Jump to rank' && b.textContent === String(fromRank))
+  if (!rankButton) throw new Error(`no jump-to-rank button for rank ${fromRank}`)
+  await act(async () => { rankButton.click() })
+  const input = container.querySelector('input[type="number"]') as HTMLInputElement
+  await act(async () => {
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setValue.call(input, String(toRank))
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+  await flush()
+}
+
 describe('FallbackPage per-model "On" switch persistence (#2024)', () => {
   it('sends PUT /api/fallback immediately when toggled and survives a reload', async () => {
     let serverEntries: FallbackEntry[] = [
@@ -324,16 +343,15 @@ describe('FallbackPage tidy enabled-first button (#317)', () => {
         serverEntries = [...serverEntries.filter(e => e.enabled), ...serverEntries.filter(e => !e.enabled)]
         return { success: true, preset: 'enabled-first' }
       }
-      if (url === '/api/fallback/routing') return { strategy: 'balanced', scores: [] }
+      if (url === '/api/fallback/routing') return { strategy: 'priority', scores: [] }
       if (url === '/api/fallback/token-usage') return { totalBudget: 0, totalUsed: 0, models: [] }
       if (url === '/api/fallback/rate-limit-usage') return { rows: [] }
       return {}
     })
 
     await mountPage()
-    // Stage a bulk edit first: the tidy must discard it.
-    act(() => { findButton('Disable all').click() })
-    await flush()
+    // Stage a reorder edit first: the tidy must discard it.
+    await stageReorder(2, 1)
     expect(container.textContent).toContain('Save changes')
 
     act(() => { findButton('Enabled first').click() })
@@ -371,15 +389,14 @@ describe('FallbackPage tidy enabled-first button (#317)', () => {
         sortCalls.push(url)
         return { success: true, preset: 'enabled-first' }
       }
-      if (url === '/api/fallback/routing') return { strategy: 'balanced', scores: [] }
+      if (url === '/api/fallback/routing') return { strategy: 'priority', scores: [] }
       if (url === '/api/fallback/token-usage') return { totalBudget: 0, totalUsed: 0, models: [] }
       if (url === '/api/fallback/rate-limit-usage') return { rows: [] }
       return {}
     })
 
     await mountPage()
-    act(() => { findButton('Disable all').click() })
-    await flush()
+    await stageReorder(2, 1)
     expect(container.textContent).toContain('Save changes')
 
     act(() => { findButton('Enabled first').click() })
@@ -387,7 +404,7 @@ describe('FallbackPage tidy enabled-first button (#317)', () => {
 
     expect(confirmSpy).toHaveBeenCalledTimes(1)
     expect(sortCalls).toEqual([])
-    // The staged bulk edit is still pending.
+    // The staged reorder edit is still pending.
     expect(container.textContent).toContain('Save changes')
     confirmSpy.mockRestore()
   })
@@ -463,7 +480,7 @@ describe('FallbackPage tidy enabled-first button (#317)', () => {
   })
 })
 
-  it('keeps an unsaved bulk edit staged instead of committing it with a switch', async () => {
+  it('keeps an unsaved reorder staged instead of committing it with a switch', async () => {
     const serverEntries: FallbackEntry[] = [
       makeEntry({ modelDbId: 101, modelId: 'gemini-3.8-flash', displayName: 'Gemini 3.8 Flash', priority: 1, enabled: true }),
       makeEntry({ modelDbId: 102, modelId: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', priority: 2, enabled: true }),
@@ -485,33 +502,39 @@ describe('FallbackPage tidy enabled-first button (#317)', () => {
         }
         return { success: true }
       }
-      if (url === '/api/fallback/routing') return { strategy: 'balanced', scores: [] }
+      if (url === '/api/fallback/routing') return { strategy: 'priority', scores: [] }
       if (url === '/api/fallback/token-usage') return { totalBudget: 0, totalUsed: 0, models: [] }
       if (url === '/api/fallback/rate-limit-usage') return { rows: [] }
       return {}
     })
 
     await mountPage()
-    // "Disable all" stages every row off and shows the Save bar.
-    const disableAll = Array.from(container.querySelectorAll('button')).find(b => b.textContent === 'Disable all')!
-    act(() => { disableAll.click() })
-    await flush()
+    // Stage a reorder (Gemma 4 to rank 1): no write yet, Save bar shows.
+    await stageReorder(3, 1)
     expect(putPayloads).toHaveLength(0)
     expect(container.textContent).toContain('Save changes')
 
-    // Turning one model back on saves that one row only.
-    act(() => { getSwitches()[0].click() })
+    // Turning one model off saves that one row only, at its SAVED priority —
+    // the staged reorder must not ride along.
+    act(() => { getSwitchByName('Gemini 3.8 Flash').click() })
     await flush()
-    expect(putPayloads).toEqual([[{ modelDbId: 101, priority: 1, enabled: true }]])
-    expect(serverEntries.map(e => e.enabled)).toEqual([true, true, true])
-    // The bulk edit is still pending, with the click applied to it.
+    expect(putPayloads).toEqual([[{ modelDbId: 101, priority: 1, enabled: false }]])
+    expect(serverEntries.map(e => e.enabled)).toEqual([false, true, true])
+    // The reorder is still staged, with the click applied to it: the Save
+    // bar is up and Gemma 4 still sits at the staged rank 1.
     expect(container.textContent).toContain('Save changes')
-    expect(getSwitches().map(s => s.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false'])
+    expect(container.querySelector('tbody tr')?.textContent).toContain('Gemma 4')
+    expect(getSwitchByName('Gemini 3.8 Flash').getAttribute('aria-checked')).toBe('false')
 
-    // Discarding it drops the bulk edit but not the saved click.
+    // Discarding drops the staged reorder but not the saved click. The bar
+    // unmounts after its 300ms exit animation, so poll for it.
     const discard = Array.from(container.querySelectorAll('button')).find(b => b.textContent === 'Discard')!
     act(() => { discard.click() })
-    await flush()
-    expect(getSwitches().map(s => s.getAttribute('aria-checked'))).toEqual(['true', 'true', 'true'])
+    await vi.waitFor(() => {
+      expect(container.textContent).not.toContain('Save changes')
+    })
+    expect(getSwitchByName('Gemini 3.8 Flash').getAttribute('aria-checked')).toBe('false')
+    expect(getSwitchByName('Gemini 2.5 Flash').getAttribute('aria-checked')).toBe('true')
+    expect(getSwitchByName('Gemma 4').getAttribute('aria-checked')).toBe('true')
   })
 })
