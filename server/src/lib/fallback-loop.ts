@@ -2185,7 +2185,11 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     } catch (routeErr) {
       // With no candidate to supply an endpoint-specific allowance, retain
       // the original timeout diagnosis when the base budget is already spent.
-      if (attempt > 1 && baseBudgetMs > 0 && Date.now() - startedAt >= baseBudgetMs) {
+      // Except right after a silent-cap abort: that attempt was exempt from
+      // the budget check, so the chain stopped because no route was left,
+      // not because time ran out — render the routing exhaustion (with its
+      // dead-end note) instead of a misleading timedOut.
+      if (attempt > 1 && !budgetExemptAfterSilentCap && baseBudgetMs > 0 && Date.now() - startedAt >= baseBudgetMs) {
         onExhausted(
           exhaustedRetryError(lastError, maxRetries, { attempts, timedOut: true, budgetMs: baseBudgetMs }),
           { attempts, timedOut: true },
@@ -2611,6 +2615,11 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
                     new Error(`upstream stalled: no bytes from ${route.platform}/${route.modelId} within ${attemptSilentMs}ms of the stream opening (attempt silent-window timeout)`),
                     { status: 504 },
                   );
+                  // Same exemption as a first-dispatch cap abort: the next
+                  // hop must not be budget-blocked for time this stall ate.
+                  // Unreachable at defaults (the retry gate keeps the hedge
+                  // remaining under the cap), live when budget > cap.
+                  prevAttemptSilentCapAborted = true;
                 } else {
                   console.log(`[FallbackLoop] retry time budget expired mid-attempt on ${route.platform}/${route.modelId} — rendering timedOut exhaustion (the first failure's bench stands; the hedge abort itself adds none)`);
                   onExhausted(
