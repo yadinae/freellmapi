@@ -497,6 +497,106 @@ describe('fallback loop per-attempt silent-window cap (#1960)', () => {
     expect(Date.now() - t0).toBeLessThan(1_000);
   });
 
+  it('budget < cap: a cap abort on attempt 1 still fails over to attempt 2 past the budget', async () => {
+    // Regression (2026-12-22 P1): defaults are budget 45s < cap 60s. Attempt
+    // 0 burned ~10s on a connect timeout, attempt 1 stalled zero-byte and
+    // the cap aborted it at ~70s elapsed — then the loop-top budget check
+    // rendered timedOut exhaustion and the healthy third route never
+    // dispatched. A cap abort now exempts the next attempt from that check.
+    // Scaled down: budget 100ms, cap 150ms.
+    const state = newFallbackState();
+    const ab = perAttemptAbort();
+    let servedBy = '';
+    const dispatch = vi.fn()
+      .mockImplementationOnce(async () => {
+        await new Promise(r => setTimeout(r, 30));
+        throw Object.assign(new Error('fake API error 429: rate limit'), { status: 429 });
+      })
+      .mockImplementationOnce(openedThenStalled(ab, 180_000))
+      .mockImplementationOnce(async () => { servedBy = 'third-route'; return 'done'; });
+    const h = hooks(state, {
+      maxRetries: 5,
+      timeBudgetMs: 100,
+      streaming: true,
+      attemptSilentMs: 150,
+      abortInFlight: ab.abortInFlight,
+      route: () => leasedRoute().route,
+      dispatch,
+    });
+
+    await runFallbackLoop(h);
+
+    expect(dispatch).toHaveBeenCalledTimes(3);
+    expect(servedBy).toBe('third-route');
+    expect(ab.abortInFlight).toHaveBeenCalledTimes(1);
+    expect(h.onExhausted).not.toHaveBeenCalled();
+    expect(h.onFatal).not.toHaveBeenCalled();
+    expect(h.logFailure).toHaveBeenCalledTimes(2);
+  });
+
+  it('budget < cap: consecutive cap aborts each re-grant the exemption', async () => {
+    // Two stalled hops in a row past the budget still fail over: every cap
+    // abort exempts the following attempt, bounded by the hop cap.
+    const state = newFallbackState();
+    const ab = perAttemptAbort();
+    const dispatch = vi.fn()
+      .mockImplementationOnce(async () => {
+        await new Promise(r => setTimeout(r, 20));
+        throw Object.assign(new Error('fake API error 429: rate limit'), { status: 429 });
+      })
+      .mockImplementationOnce(openedThenStalled(ab, 180_000))
+      .mockImplementationOnce(openedThenStalled(ab, 180_000))
+      .mockImplementationOnce(async () => 'done');
+    const h = hooks(state, {
+      maxRetries: 6,
+      timeBudgetMs: 100,
+      streaming: true,
+      attemptSilentMs: 120,
+      abortInFlight: ab.abortInFlight,
+      route: () => leasedRoute().route,
+      dispatch,
+    });
+
+    await runFallbackLoop(h);
+
+    expect(dispatch).toHaveBeenCalledTimes(4);
+    expect(ab.abortInFlight).toHaveBeenCalledTimes(2);
+    expect(h.onExhausted).not.toHaveBeenCalled();
+    expect(h.logFailure).toHaveBeenCalledTimes(3);
+  });
+
+  it('budget < cap: the exemption is consumed by one attempt; a fast failure reasserts the budget', async () => {
+    // The exempt attempt fails fast (not a cap abort), so the attempt after
+    // it faces the ordinary loop-top budget check and the ladder stops.
+    const state = newFallbackState();
+    const ab = perAttemptAbort();
+    const dispatch = vi.fn()
+      .mockImplementationOnce(async () => {
+        await new Promise(r => setTimeout(r, 20));
+        throw Object.assign(new Error('fake API error 429: rate limit'), { status: 429 });
+      })
+      .mockImplementationOnce(openedThenStalled(ab, 180_000))
+      .mockImplementationOnce(async () => {
+        throw Object.assign(new Error('fake API error 429: rate limit'), { status: 429 });
+      })
+      .mockImplementation(async () => 'done');
+    const h = hooks(state, {
+      maxRetries: 6,
+      timeBudgetMs: 100,
+      streaming: true,
+      attemptSilentMs: 120,
+      abortInFlight: ab.abortInFlight,
+      route: () => leasedRoute().route,
+      dispatch,
+    });
+
+    await runFallbackLoop(h);
+
+    expect(dispatch).toHaveBeenCalledTimes(3);
+    expect(h.onExhausted).toHaveBeenCalledTimes(1);
+    expect(h.onExhausted.mock.calls[0][1].timedOut).toBe(true);
+  });
+
   it('exempts an unbounded first byte (PROVIDER_TIMEOUT_<PLATFORM>=0): the platform keeps its own watchdog', async () => {
     const state = newFallbackState();
     const ab = perAttemptAbort();

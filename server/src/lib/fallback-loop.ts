@@ -2150,6 +2150,24 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     return true;
   };
 
+  // A silent-cap abort proves the previous hop was stalled dead, not merely
+  // slow, so the NEXT attempt is exempt from the loop-top budget check —
+  // the same spirit as the #751 attempt-0/1 exemption. Without this the
+  // defaults defeat the cap: budget 45s < cap 60s, so a hop aborted by the
+  // cap at ~60s (plus whatever earlier hops burned) leaves elapsed past the
+  // budget and the healthy route behind the stalled one never dispatches —
+  // observed 2026-12-22, when failover never reached the third chain entry.
+  // Every cap abort re-grants the exemption (a second consecutive stall
+  // still fails over), but it is consumed by the immediately following
+  // attempt: a fast non-cap failure reasserts the budget at once. The time
+  // bound is therefore the hop cap, not the budget, for pure-stall ladders:
+  // worst case maxRetries × attemptSilentMs (defaults 20 × 60s = 20min of
+  // zero-byte stalls), in practice cut short by the loop-top clientGone
+  // check (edge clients vanish ~120s), the breaker guardrail when enabled,
+  // and per-route benching. Operators who prefer the budget to win set
+  // fallback_attempt_silent_ms=0 or raise the budget above the cap.
+  let prevAttemptSilentCapAborted = false;
+
   for (let attempt = 0; attempt < maxRetries; attempt++) {
     // Client disconnect: nobody is waiting for this chain anymore, so stop
     // burning provider quota on retries. Nothing to render — the socket is
@@ -2158,6 +2176,8 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
       console.log(`[FallbackLoop] client disconnected — stopping failover after ${attempts.length} failed attempt(s)`);
       return;
     }
+    const budgetExemptAfterSilentCap = prevAttemptSilentCapAborted;
+    prevAttemptSilentCapAborted = false;
 
     let route: RouteResult;
     try {
@@ -2226,9 +2246,14 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     const budgetMs = attempt > 1
       ? getEndpointTimeBudgetMs(baseBudgetMs, route.platform, route.endpointScope)
       : baseBudgetMs;
-    // Attempt 0 and the first retry remain exempt (#751). Routing reserves a
-    // lease, so even a candidate rejected here must pass through finally.
-    if (attempt > 1 && budgetMs > 0 && Date.now() - startedAt >= budgetMs) {
+    // Attempt 0 and the first retry remain exempt (#751), as does the
+    // attempt right after a silent-cap abort (see prevAttemptSilentCapAborted
+    // above). Routing reserves a lease, so even a candidate rejected here
+    // must pass through finally. The hedge timer below needs no matching
+    // exemption: over budget its remaining computes <= 0 and it never arms,
+    // so it cannot abort the exempt attempt; the silent cap still arms on
+    // that attempt (no hedge timer => unbounded remaining in opened()).
+    if (attempt > 1 && !budgetExemptAfterSilentCap && budgetMs > 0 && Date.now() - startedAt >= budgetMs) {
       onExhausted(
         exhaustedRetryError(lastError, maxRetries, { attempts, timedOut: true, budgetMs }),
         { attempts, timedOut: true },
@@ -2437,9 +2462,10 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
       // #1960: the per-attempt silent-window cap fired (not the budget). This
       // route stalled on its own — it is an ordinary retryable failure: log
       // it, bench it lightly (a timeout, not a rate-limit signal), and move on
-      // to the next route. The loop-top budget check still decides whether a
-      // further attempt may start, so an exhausted budget renders the same
-      // timedOut exhaustion as before.
+      // to the next route. The next attempt is exempt from the loop-top
+      // budget check (prevAttemptSilentCapAborted): with budget < cap the
+      // elapsed time already exceeds the budget here, and rendering timedOut
+      // exhaustion would strand the healthy routes behind this stalled one.
       if (isHedgeAbortError(err) && silentCapFired) {
         const stallErr = Object.assign(
           new Error(`upstream stalled: no bytes from ${route.platform}/${route.modelId} within ${attemptSilentMs}ms of the stream opening (attempt silent-window timeout)`),
@@ -2450,6 +2476,7 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
         attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass: 'timeout' });
         traceAttempt('timeout', stallErr);
         lastError = stallErr;
+        prevAttemptSilentCapAborted = true;
         if (stopIfBreakerTripped()) return;
         continue;
       }
