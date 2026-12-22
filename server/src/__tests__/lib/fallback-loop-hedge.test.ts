@@ -466,13 +466,41 @@ describe('fallback loop per-attempt silent-window cap (#1960)', () => {
     expect(h.logFailure).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['a declared slow first byte (NVIDIA-style 180s patience)', 180_000],
-    ['an unbounded first byte (PROVIDER_TIMEOUT_<PLATFORM>=0)', 0],
-  ])('exempts %s: the platform keeps its own watchdog', async (_label, patienceMs) => {
+  it('caps a declared slow first byte (NVIDIA-style 180s patience): silence past the cap fails over', async () => {
+    // Regression (2026-12-22): the 180s patience used to EXEMPT the attempt
+    // from the cap, so a zero-byte stall outlived the client/edge timeout
+    // (Cloudflare 120s) and failover never got its turn. The cap now binds
+    // every declared patience.
     const state = newFallbackState();
     const ab = perAttemptAbort();
-    const dispatch = vi.fn().mockImplementationOnce(openedSilentThenDone(ab, 150, patienceMs));
+    const dispatch = vi.fn()
+      .mockImplementationOnce(openedThenStalled(ab, 180_000))
+      .mockImplementationOnce(async () => 'done');
+    const h = hooks(state, {
+      maxRetries: 5,
+      timeBudgetMs: 5_000,
+      streaming: true,
+      attemptSilentMs: 40,
+      abortInFlight: ab.abortInFlight,
+      route: () => leasedRoute().route,
+      dispatch,
+    });
+
+    const t0 = Date.now();
+    await runFallbackLoop(h);
+
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(ab.abortInFlight).toHaveBeenCalledTimes(1);
+    expect(h.logFailure).toHaveBeenCalledTimes(1);
+    expect(h.logFailure.mock.calls[0][1].message).toMatch(/no bytes .* within 40ms/);
+    expect(h.onExhausted).not.toHaveBeenCalled();
+    expect(Date.now() - t0).toBeLessThan(1_000);
+  });
+
+  it('exempts an unbounded first byte (PROVIDER_TIMEOUT_<PLATFORM>=0): the platform keeps its own watchdog', async () => {
+    const state = newFallbackState();
+    const ab = perAttemptAbort();
+    const dispatch = vi.fn().mockImplementationOnce(openedSilentThenDone(ab, 150, 0));
     const h = hooks(state, {
       maxRetries: 5,
       timeBudgetMs: 5_000,

@@ -370,10 +370,17 @@ export function getFallbackTimeBudgetMs(): number {
 //  - ANY body byte cancels it for the rest of the attempt: SSE keep-alive
 //    comments, role-only chunks and reasoning deltas all count, and it never
 //    applies between tokens;
-//  - a platform that declared a first-byte patience above the standard 60s
-//    chat timeout (NVIDIA NIM 180s prefill, CheapLLM, Radeon, custom relays,
-//    Cloudflare GLM, PROVIDER_TIMEOUT_<PLATFORM> raised) keeps its own
-//    watchdog and is never capped.
+//  - the cap binds EVERY platform, including ones that declared a longer
+//    first-byte patience (NVIDIA NIM's 180s prefill timeout, Radeon, custom
+//    relays). The declared patience only bounds how long the ADAPTER waits;
+//    the client and any edge in front of us hang up sooner (Cloudflare's
+//    120s read timeout), and once the client is gone failover rescues
+//    nobody. Observed live 2026-12-22: six consecutive ~140s zero-byte
+//    stalls on nemotron-3.5-super-vl-120b-a12b (110k+ token inputs), each
+//    killed by the edge before the next route was ever tried, because the
+//    180s patience exempted the attempt from this cap. An operator who
+//    would rather keep a slow platform's full patience raises
+//    fallback_attempt_silent_ms (0 disables the cap entirely).
 // The 60s default equals that standard chat timeout, which #584 already treats
 // as "how slow may the first token be". Reasoning models mostly stream their
 // thinking (DeepSeek R1 hosts take 60-120s to the first ANSWER token but send
@@ -381,9 +388,6 @@ export function getFallbackTimeBudgetMs(): number {
 // (Gemini Pro without thought summaries) usually answer inside 60s. Same
 // precedence as the budget: setting → env → default; 0 disables.
 export const DEFAULT_ATTEMPT_SILENT_MS = 60_000;
-// Declared first-byte patience above this marks a platform as deliberately
-// slow; such attempts are exempt from the cap (see above).
-export const STANDARD_FIRST_BYTE_PATIENCE_MS = 60_000;
 export const ATTEMPT_SILENT_SETTING = 'fallback_attempt_silent_ms';
 
 export function getAttemptSilentMs(): number {
@@ -2313,9 +2317,12 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     const buildUpstreamWatch = (): UpstreamStreamWatch | undefined => attemptSilentMs > 0 ? {
       opened: (patienceMs: number) => {
         if (silentSettled || silentTimer) return;
-        // A platform that declared a longer first-byte patience (or none at
-        // all: 0 = unbounded) keeps its own watchdog.
-        if (patienceMs <= 0 || patienceMs > STANDARD_FIRST_BYTE_PATIENCE_MS) {
+        // Only a platform that declared NO first-byte patience at all
+        // (0 = unbounded, PROVIDER_TIMEOUT_<PLATFORM>=0) keeps its own
+        // watchdog. Every declared patience, however long, is capped (see
+        // the #1960 note above): the edge/client timeout that kills the
+        // request does not care what patience we declared upstream.
+        if (patienceMs <= 0) {
           silentSettled = true;
           return;
         }

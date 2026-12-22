@@ -36,8 +36,8 @@ const SCENARIOS: Record<string, Step[] | 'stall'> = {
   role: [{ afterMs: 20, data: frame({ role: 'assistant', content: '' }) }, { afterMs: SLOW_MS, data: CONTENT }, { afterMs: 5, data: FINISH }],
   reasoning: [{ afterMs: 50, data: frame({ reasoning_content: 'thinking' }) }, { afterMs: SLOW_MS, data: CONTENT }, { afterMs: 5, data: FINISH }],
   gap: [{ afterMs: 0, data: CONTENT }, { afterMs: SLOW_MS, data: CONTENT }, { afterMs: 5, data: FINISH }],
-  // Silent past the cap before the first byte; only legal on a platform that
-  // declared a slow first byte.
+  // Silent past the cap before the first byte: a stall the cap must cut,
+  // whatever first-byte patience the platform declared.
   slowfirst: [{ afterMs: SLOW_MS, data: CONTENT }, { afterMs: 5, data: FINISH }],
 };
 
@@ -172,13 +172,19 @@ describe('silent-window cap through the real SSE reader (#1960)', () => {
     expect(out.abortInFlight).not.toHaveBeenCalled();
   });
 
-  it('a platform that declared a slow first byte is exempt and keeps its own watchdog', async () => {
+  it('a platform that declared a slow first byte (180s patience) is capped like any other', async () => {
+    // Regression (2026-12-22): NVIDIA NIM answers SSE headers at once, then
+    // prefills for minutes on long inputs. Its 180s patience used to exempt
+    // the attempt from the cap, so the client/edge timeout (Cloudflare
+    // 120s) killed the request before failover could rescue it.
     const out = await serve([route(declaredSlow(), 'slowfirst'), route(standard(), 'normal')]);
-    expect(out.served).toEqual([{ modelId: 'slowfirst', text: 'hello' }]);
-    expect(out.abortInFlight).not.toHaveBeenCalled();
+    expect(out.served).toEqual([{ modelId: 'normal', text: 'hello' }]);
+    expect(out.abortInFlight).toHaveBeenCalledTimes(1);
+    expect(out.logFailure).toHaveBeenCalledTimes(1);
+    expect(out.logFailure.mock.calls[0][1].message).toMatch(/attempt silent-window timeout/);
   });
 
-  it('the same silent first byte on a standard platform IS capped (control for the exemption)', async () => {
+  it('the same silent first byte on a standard platform IS capped too', async () => {
     const out = await serve([route(standard(), 'slowfirst'), route(standard(), 'normal')]);
     expect(out.served).toEqual([{ modelId: 'normal', text: 'hello' }]);
     expect(out.abortInFlight).toHaveBeenCalledTimes(1);
