@@ -1530,6 +1530,17 @@
     "keyPaused": "Pristabdyta dėl limitų",
     "groupPaused": "{count} pristabdyta"
   },
+  "agentLink": {
+    "title": "Prijungti agentą",
+    "body": "{client} šiame kompiuteryje nori naudoti jūsų FreeLLMAPI maršrutizatorių.",
+    "code": "Patikrinkite, ar agentas rodo tą patį kodą:",
+    "access": "Patvirtinus jis gaus jūsų vieningą API raktą ir bus įjungtas MCP serveris. Teikėjų raktų jis nemato.",
+    "approve": "Patvirtinti",
+    "deny": "Atmesti",
+    "approved": "Prijungta. Grįžkite pas savo agentą ir tęskite.",
+    "denied": "Užklausa atmesta. Niekas nebuvo pasidalyta.",
+    "expired": "Ši užklausa nebegalioja arba jau panaudota. Paprašykite agento prisijungti iš naujo."
+  },
   "qualityBench": {
     "title": "Quality bench",
     "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",

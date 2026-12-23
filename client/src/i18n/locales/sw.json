@@ -1530,6 +1530,17 @@
     "keyPaused": "Imesimama kwa kikomo cha bure",
     "groupPaused": "{count} zimesimama"
   },
+  "agentLink": {
+    "title": "Unganisha wakala",
+    "body": "{client} kwenye kompyuta hii inataka kutumia ruta yako ya FreeLLMAPI.",
+    "code": "Hakikisha wakala wako anaonyesha msimbo uleule:",
+    "access": "Ukiidhinisha, itapata ufunguo wako wa API uliounganishwa na seva ya MCP itawashwa. Haiwezi kuona funguo za watoa huduma wako.",
+    "approve": "Idhinisha",
+    "deny": "Kataa",
+    "approved": "Imeunganishwa. Rudi kwa wakala wako ili kuendelea.",
+    "denied": "Ombi limekataliwa. Hakuna kilichoshirikiwa.",
+    "expired": "Ombi hili limeisha muda au tayari limetumika. Mwambie wakala wako aunganishe tena."
+  },
   "qualityBench": {
     "title": "Quality bench",
     "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",

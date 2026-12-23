@@ -1530,6 +1530,17 @@
     "keyPaused": "Pulsuz limitə görə fasilədə",
     "groupPaused": "{count} fasilədə"
   },
+  "agentLink": {
+    "title": "Agent qoşun",
+    "body": "Bu kompüterdəki {client} FreeLLMAPI routerinizdən istifadə etmək istəyir.",
+    "code": "Agentinizin eyni kodu göstərdiyini yoxlayın:",
+    "access": "Təsdiq ona vahid API açarınızı verir və MCP serverini yandırır. O, provayder açarlarınızı görə bilmir.",
+    "approve": "Təsdiqlə",
+    "deny": "Rədd et",
+    "approved": "Qoşuldu. Davam etmək üçün agentinizə qayıdın.",
+    "denied": "Sorğu rədd edildi. Heç nə paylaşılmadı.",
+    "expired": "Bu sorğunun vaxtı bitib və ya artıq istifadə olunub. Agentinizdən yenidən qoşulmasını istəyin."
+  },
   "qualityBench": {
     "title": "Quality bench",
     "noRuns": "No bench runs yet. The weekly run happens Mondays 02:00 UTC.",
