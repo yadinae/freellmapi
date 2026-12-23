@@ -601,13 +601,28 @@ export function resetHostConnectionStreaks(): void {
   hostConnectionStreaks.clear();
 }
 
+/** Minimum gap between counted streak steps: a burst of concurrent requests
+ *  hitting one brief blip (a proxy restart's few-second window) books several
+ *  failures at once and must not jump straight to the 1h bench — the same
+ *  burst guard the key streaks carry (KEY_STREAK_MIN_SPAN_MS). Failures
+ *  inside the gap keep the current ladder step without advancing it. */
+export const HOST_CONNECTION_STREAK_MIN_GAP_MS = 60_000;
+
 /** Record one host-connection failure and return the bench duration for this
  *  streak step (never shorter than the caller's own decision). */
 function noteHostConnectionFailure(route: RouteResult, floorMs: number, now: number): number {
   const hk = `${route.platform}:${route.keyId}`;
   const prev = hostConnectionStreaks.get(hk);
-  const count = prev && now - prev.lastAtMs <= HOST_CONNECTION_STREAK_TTL_MS ? prev.count + 1 : 1;
-  hostConnectionStreaks.set(hk, { count, lastAtMs: now });
+  let count: number;
+  if (!prev || now - prev.lastAtMs > HOST_CONNECTION_STREAK_TTL_MS) {
+    count = 1;
+    hostConnectionStreaks.set(hk, { count, lastAtMs: now });
+  } else if (now - prev.lastAtMs < HOST_CONNECTION_STREAK_MIN_GAP_MS) {
+    count = prev.count; // burst: same step, streak clock untouched
+  } else {
+    count = prev.count + 1;
+    hostConnectionStreaks.set(hk, { count, lastAtMs: now });
+  }
   const ladderMs = HOST_CONNECTION_BENCH_LADDER_MS[Math.min(count - 1, HOST_CONNECTION_BENCH_LADDER_MS.length - 1)]!;
   return Math.max(floorMs, capCooldownMs(ladderMs));
 }

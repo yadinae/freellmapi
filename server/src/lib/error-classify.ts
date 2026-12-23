@@ -272,8 +272,9 @@ export function isHostConnectionError(err: any): boolean {
 
 // ── Connect timeouts ────────────────────────────────────────────────────────
 // The connection never opened within undici's connect deadline
-// (UND_ERR_CONNECT_TIMEOUT, or a raw ETIMEDOUT on the connect). Distinct from
-// a slow MODEL: no byte was ever requested, so the same host reached the same
+// (UND_ERR_CONNECT_TIMEOUT; a raw ETIMEDOUT is included too — it can also be
+// a dead established connection, where the same verdict holds). Distinct from
+// a slow MODEL: the same host reached the same
 // way (same key, same proxy) will time out identically seconds later — the
 // 2026-12-22 radeon egress outage burned ~24s per request on a same-hop retry
 // that could not succeed. Callers use this to skip same-hop retries and to

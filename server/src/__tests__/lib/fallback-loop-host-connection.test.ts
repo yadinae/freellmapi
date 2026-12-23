@@ -146,19 +146,20 @@ describe('host-connection bench escalation', () => {
   }
 
   it('escalates 90s → 10min → 1h across consecutive failures, on every model of the platform', () => {
-    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState());
+    const t0 = Date.now();
+    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState(), t0);
     expect(benchRemainingMs(models[0].model_id, keyA)).toBeGreaterThan(80_000);
     expect(benchRemainingMs(models[0].model_id, keyA)).toBeLessThanOrEqual(90_000);
 
-    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState());
+    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState(), t0 + 61_000);
     expect(benchRemainingMs(models[0].model_id, keyA)).toBeGreaterThan(9 * 60_000);
     expect(benchRemainingMs(models[1].model_id, keyA)).toBeGreaterThan(9 * 60_000);
 
-    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState());
+    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState(), t0 + 122_000);
     expect(benchRemainingMs(models[0].model_id, keyA)).toBeGreaterThan(59 * 60_000);
 
     // Capped at 1h, and a sibling key keeps its own ladder.
-    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState());
+    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState(), t0 + 183_000);
     expect(benchRemainingMs(models[0].model_id, keyA)).toBeLessThanOrEqual(60 * 60_000);
     recordRetryableFailure(routeFor(models[0], keyB), RESET(), newFallbackState());
     // models[1], not models[0]: the model-failure window also benches
@@ -167,13 +168,27 @@ describe('host-connection bench escalation', () => {
   });
 
   it('a served request resets the ladder', () => {
-    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState());
-    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState());
+    const t0 = Date.now();
+    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState(), t0);
+    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState(), t0 + 61_000);
     expect(benchRemainingMs(models[0].model_id, keyA)).toBeGreaterThan(9 * 60_000);
     recordUpstreamSuccess(routeFor(models[0], keyA), 0);
     clearCooldownsForKey(keyA);
-    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState());
+    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState(), t0 + 122_000);
     expect(benchRemainingMs(models[0].model_id, keyA)).toBeLessThanOrEqual(90_000);
+  });
+
+  it('a concurrent burst on one blip does not jump the ladder', () => {
+    const t0 = Date.now();
+    for (let i = 0; i < 5; i++) {
+      recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState(), t0 + i * 1000);
+    }
+    // Still the first step (models[1] avoids the model-failure bench on models[0]).
+    expect(benchRemainingMs(models[1].model_id, keyA)).toBeLessThanOrEqual(90_000);
+    // A failure after the gap advances exactly one step.
+    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState(), t0 + 61_000);
+    expect(benchRemainingMs(models[1].model_id, keyA)).toBeGreaterThan(9 * 60_000);
+    expect(benchRemainingMs(models[1].model_id, keyA)).toBeLessThanOrEqual(10 * 60_000);
   });
 });
 
