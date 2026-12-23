@@ -174,6 +174,29 @@ describe('priority same-hop retry (Phase 7)', () => {
     ]);
   });
 
+  it('does not same-hop retry a connect timeout in priority mode (dead host, 2026-12-22 radeon)', async () => {
+    const routeA = fakeRoute({ strategy: 'priority' });
+    const routeB = fakeRoute({ strategy: 'priority' });
+    let routed = 0;
+    const dispatch = vi.fn(async (r: RouteResult) => {
+      if (r.modelDbId === routeA.modelDbId) {
+        const err = new TypeError('fetch failed (UND_ERR_CONNECT_TIMEOUT developer.amd.com.cn)');
+        (err as any).cause = Object.assign(new Error('Connect Timeout Error'), { code: 'UND_ERR_CONNECT_TIMEOUT' });
+        throw err;
+      }
+      return 'done' as const;
+    });
+    const p = runFallbackLoop(hooksSkeleton({
+      route: () => (routed++ === 0 ? routeA : routeB),
+      dispatch,
+    }));
+    await p;
+    // Straight to the next row: no second dispatch on the unreachable host.
+    expect(dispatch.mock.calls.map(c => (c[0] as RouteResult).modelDbId)).toEqual([
+      routeA.modelDbId, routeB.modelDbId,
+    ]);
+  });
+
   it('retries an empty completion in priority mode', async () => {
     const route = fakeRoute({ strategy: 'priority' });
     const dispatch = vi.fn(async () => {

@@ -18,13 +18,15 @@ import { encrypt } from '../../lib/crypto.js';
 import {
   newFallbackState,
   recordRetryableFailure,
+  recordUpstreamSuccess,
   resetModelFailureWindows,
+  resetHostConnectionStreaks,
   runFallbackLoop,
   failoverDeadEndNote,
   type ExhaustionBody,
   type FallbackHooks,
 } from '../../lib/fallback-loop.js';
-import { isHostConnectionError, isRetryableError, isProviderLevelError } from '../../lib/error-classify.js';
+import { isHostConnectionError, isConnectTimeoutError, isRetryableError, isProviderLevelError } from '../../lib/error-classify.js';
 import { isOnCooldown, clearCooldownsForKey, resetKeyLocalityCache } from '../../services/ratelimit.js';
 import { newHedgeAbortError, newClientAbortError } from '../../lib/error-classify.js';
 import type { RouteResult } from '../../services/router.js';
@@ -82,6 +84,7 @@ beforeEach(() => {
   clearCooldownsForKey(keyA);
   clearCooldownsForKey(keyB);
   resetModelFailureWindows();
+  resetHostConnectionStreaks();
 });
 
 describe('isHostConnectionError', () => {
@@ -108,6 +111,69 @@ describe('isHostConnectionError', () => {
   it('agrees with the existing failover classifiers on the issue error', () => {
     expect(isRetryableError(RESET())).toBe(true);
     expect(isProviderLevelError(RESET())).toBe(true);
+  });
+});
+
+describe('isConnectTimeoutError', () => {
+  const CONNECT_TIMEOUT = () => {
+    const err = new TypeError('fetch failed (UND_ERR_CONNECT_TIMEOUT developer.amd.com.cn)');
+    (err as any).cause = Object.assign(new Error('Connect Timeout Error'), { code: 'UND_ERR_CONNECT_TIMEOUT' });
+    return err;
+  };
+
+  it('matches a connection that never opened, in code or in text', () => {
+    expect(isConnectTimeoutError(CONNECT_TIMEOUT())).toBe(true);
+    expect(isConnectTimeoutError(new TypeError('fetch failed (UND_ERR_CONNECT_TIMEOUT developer.amd.com.cn)'))).toBe(true);
+    expect(isConnectTimeoutError(Object.assign(new Error('connect ETIMEDOUT 1.2.3.4:443'), { code: 'ETIMEDOUT' }))).toBe(true);
+  });
+
+  it('does not match a slow model, other transport faults, or an HTTP answer', () => {
+    expect(isConnectTimeoutError(new Error('upstream timeout after 60000ms'))).toBe(false);
+    expect(isConnectTimeoutError(Object.assign(new Error('headers timeout'), { code: 'UND_ERR_HEADERS_TIMEOUT' }))).toBe(false);
+    expect(isConnectTimeoutError(RESET())).toBe(false);
+    expect(isConnectTimeoutError(Object.assign(new Error('API error 504: connect timeout'), { status: 504 }))).toBe(false);
+    expect(isConnectTimeoutError(newHedgeAbortError())).toBe(false);
+    expect(isConnectTimeoutError(null)).toBe(false);
+  });
+});
+
+describe('host-connection bench escalation', () => {
+  function benchRemainingMs(modelId: string, keyId: number): number {
+    const row = getDb().prepare(
+      'SELECT expires_at_ms FROM rate_limit_cooldowns WHERE platform = ? AND model_id = ? AND key_id = ?',
+    ).get(PLATFORM, modelId, keyId) as { expires_at_ms: number } | undefined;
+    return row ? row.expires_at_ms - Date.now() : 0;
+  }
+
+  it('escalates 90s → 10min → 1h across consecutive failures, on every model of the platform', () => {
+    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState());
+    expect(benchRemainingMs(models[0].model_id, keyA)).toBeGreaterThan(80_000);
+    expect(benchRemainingMs(models[0].model_id, keyA)).toBeLessThanOrEqual(90_000);
+
+    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState());
+    expect(benchRemainingMs(models[0].model_id, keyA)).toBeGreaterThan(9 * 60_000);
+    expect(benchRemainingMs(models[1].model_id, keyA)).toBeGreaterThan(9 * 60_000);
+
+    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState());
+    expect(benchRemainingMs(models[0].model_id, keyA)).toBeGreaterThan(59 * 60_000);
+
+    // Capped at 1h, and a sibling key keeps its own ladder.
+    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState());
+    expect(benchRemainingMs(models[0].model_id, keyA)).toBeLessThanOrEqual(60 * 60_000);
+    recordRetryableFailure(routeFor(models[0], keyB), RESET(), newFallbackState());
+    // models[1], not models[0]: the model-failure window also benches
+    // models[0] on every key for 10min after this many failures.
+    expect(benchRemainingMs(models[1].model_id, keyB)).toBeLessThanOrEqual(90_000);
+  });
+
+  it('a served request resets the ladder', () => {
+    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState());
+    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState());
+    expect(benchRemainingMs(models[0].model_id, keyA)).toBeGreaterThan(9 * 60_000);
+    recordUpstreamSuccess(routeFor(models[0], keyA), 0);
+    clearCooldownsForKey(keyA);
+    recordRetryableFailure(routeFor(models[0], keyA), RESET(), newFallbackState());
+    expect(benchRemainingMs(models[0].model_id, keyA)).toBeLessThanOrEqual(90_000);
   });
 });
 

@@ -72,6 +72,7 @@ import {
   isStreamTruncatedError,
   isMethodNotAllowedError,
   isHostConnectionError,
+  isConnectTimeoutError,
   isKeyScopedFailure,
   STANDALONE_403,
   isAccountScopedModelNotFound,
@@ -578,6 +579,39 @@ export function resetTruncationStreaks(): void {
   truncationStreaks.clear();
 }
 
+// ── Host-connection bench escalation ────────────────────────────────────────
+// A host that cannot be reached at all (connect timeout / refused / DNS /
+// reset — isHostConnectionError) got the flat 90s transient bench, so a dead
+// egress was re-tried every ~90s for as long as it stayed dead: 2026-12-22
+// radeon egress outage, 51 requests over ~10h each paying the connect
+// timeout before failover. Consecutive host-connection failures on the same
+// platform+key escalate the bench 90s → 10min → 1h (capped, and honouring
+// the operator cooldown ceiling). Per platform+key, not per model: the host
+// is shared, and a sibling key may exit through a different proxy. A served
+// request on the key resets the streak; a streak with no failure for
+// HOST_CONNECTION_STREAK_TTL_MS is forgotten, so an outage last week does
+// not make today's first blip bench for an hour. The bench stays
+// 'heuristic', so the cooldown-probe job can lift it early once the host
+// answers validation again.
+export const HOST_CONNECTION_BENCH_LADDER_MS = [90_000, 10 * 60_000, 60 * 60_000] as const;
+export const HOST_CONNECTION_STREAK_TTL_MS = 2 * 60 * 60_000;
+const hostConnectionStreaks = new Map<string, { count: number; lastAtMs: number }>(); // "platform:keyId"
+
+export function resetHostConnectionStreaks(): void {
+  hostConnectionStreaks.clear();
+}
+
+/** Record one host-connection failure and return the bench duration for this
+ *  streak step (never shorter than the caller's own decision). */
+function noteHostConnectionFailure(route: RouteResult, floorMs: number, now: number): number {
+  const hk = `${route.platform}:${route.keyId}`;
+  const prev = hostConnectionStreaks.get(hk);
+  const count = prev && now - prev.lastAtMs <= HOST_CONNECTION_STREAK_TTL_MS ? prev.count + 1 : 1;
+  hostConnectionStreaks.set(hk, { count, lastAtMs: now });
+  const ladderMs = HOST_CONNECTION_BENCH_LADDER_MS[Math.min(count - 1, HOST_CONNECTION_BENCH_LADDER_MS.length - 1)]!;
+  return Math.max(floorMs, capCooldownMs(ladderMs));
+}
+
 // ── Empty-completion streak (issue #751) ─────────────────────────────────────
 // The skipBench exemption below assumes an empty 'length' completion is
 // REQUEST behavior (this turn's max_tokens spent on hidden reasoning). A
@@ -702,6 +736,7 @@ export function clearModelFailureWindows(): number {
   // too, and so are the model_not_found streaks (#2402).
   resetKeyStreaks();
   modelNotFoundStreaks.clear();
+  hostConnectionStreaks.clear();
   return count;
 }
 
@@ -1056,7 +1091,14 @@ export function recordRetryableFailure(route: RouteResult, err: any, state: Fall
     // the cooldown probe lifts the bench early once the host answers again.
     // Custom relays are exempt like the platform skip above (#2023): every
     // relay shares the platform id 'custom', so this would bench other hosts.
-    benchKeyAcrossPlatform(route, decision.durationMs, decision.source, state.skipKeys,
+    // The bench escalates with consecutive host-connection failures on this
+    // platform+key (90s → 10min → 1h): a flat 90s re-tried a dead egress
+    // every ~90s for the whole outage (2026-12-22 radeon, ~10h).
+    const benchMs = noteHostConnectionFailure(route, decision.durationMs, now);
+    if (benchMs > decision.durationMs) {
+      setCooldown(route.platform, route.modelId, route.keyId, benchMs, decision.source);
+    }
+    benchKeyAcrossPlatform(route, benchMs, decision.source, state.skipKeys,
       `could not connect (${summarizeAttemptError(err?.message) || 'network error'})`);
   }
   // #1347 (PR 1): a provider-moment failure (429 / 5xx / timeout / transport)
@@ -1187,6 +1229,8 @@ export function recordUpstreamSuccess(route: RouteResult, rateLimitTokens: numbe
   // A served request is the strongest evidence the route's edge is alive:
   // the truncated-stream streak (#1218) starts over too.
   truncationStreaks.delete(`${route.platform}:${route.modelId}:${route.keyId}`);
+  // And the host is reachable again: the host-connection bench ladder resets.
+  hostConnectionStreaks.delete(`${route.platform}:${route.keyId}`);
   // And so does the repeated-model_not_found streak (#2402): the route just
   // served this exact model, so it is not missing. The key served a request,
   // which is the proof a sibling model's streak waits for.
@@ -2562,6 +2606,13 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
           // A reasoning-only empty turn is model behaviour (#2519): the same
           // hop would only think again, so it fails over, never retries.
           && err?.reasoningOnly !== true
+          // A connect timeout means the host never answered at all: the
+          // same key through the same egress seconds later times out
+          // identically (2026-12-22 radeon egress outage: 51 requests ×
+          // ~24s of same-hop retry that could not succeed). Fail over to
+          // the next row instead; the escalating host bench below keeps
+          // later requests off the dead host.
+          && !isConnectTimeoutError(err)
           && attempts.length + 2 <= maxRetries
           && !breakerWouldTrip
           // P2-4: the gate uses THIS attempt's budget (budgetMs — an

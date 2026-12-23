@@ -270,6 +270,36 @@ export function isHostConnectionError(err: any): boolean {
   return false;
 }
 
+// ── Connect timeouts ────────────────────────────────────────────────────────
+// The connection never opened within undici's connect deadline
+// (UND_ERR_CONNECT_TIMEOUT, or a raw ETIMEDOUT on the connect). Distinct from
+// a slow MODEL: no byte was ever requested, so the same host reached the same
+// way (same key, same proxy) will time out identically seconds later — the
+// 2026-12-22 radeon egress outage burned ~24s per request on a same-hop retry
+// that could not succeed. Callers use this to skip same-hop retries and to
+// bench the unreachable host longer; failover to the next candidate is
+// unaffected. A headers/body timeout is NOT this: the host answered.
+const CONNECT_TIMEOUT_CODES = new Set(['UND_ERR_CONNECT_TIMEOUT', 'ETIMEDOUT']);
+const CONNECT_TIMEOUT_MESSAGE_HINTS = [
+  'und_err_connect_timeout',
+  'connect timeout',
+  'connection timed out',
+];
+
+/** True when the TCP/TLS connection itself never opened in time. Never true
+ *  for a response with an HTTP status, or for the gateway's own aborts. */
+export function isConnectTimeoutError(err: any): boolean {
+  if (err == null) return false;
+  if (typeof err.status === 'number' && err.status > 0) return false;
+  if (isClientAbortError(err) || isHedgeAbortError(err)) return false;
+  for (const { code, message } of errorChainLinks(err)) {
+    if (code && CONNECT_TIMEOUT_CODES.has(code)) return true;
+    const msg = message.toLowerCase();
+    if (msg && CONNECT_TIMEOUT_MESSAGE_HINTS.some(hint => msg.includes(hint))) return true;
+  }
+  return false;
+}
+
 // A genuine provider QUOTA signal: a structured 429 or rate-limit/quota wording.
 // Distinct from the much broader isRetryableError: timeouts, 5xx, transport
 // failures and dead-turn classes are retryable but say nothing about quotas.
