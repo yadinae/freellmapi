@@ -1,7 +1,7 @@
 import type { ModelListRow } from '@freellmapi/shared/types.js';
 import { getDb, getSetting, setSetting } from '../db/index.js';
 import { isUnifyEnabled, getModelGroups } from './model-groups.js';
-import { CONTEXT_WINDOW_SAFETY_FACTOR, hasUsableKeyForModel, resolveRoutingChain, routableKeyIdsForModel } from './router.js';
+import { CONTEXT_WINDOW_SAFETY_FACTOR, hasUsableKeyForModel, resolveRoutingChain, routableKeyIdsForModel, withWalkReads } from './router.js';
 import { retiredUpstreamSwitchedOffSql } from './model-state.js';
 import { getActiveProfileId } from './profile-models.js';
 import { passesContextWindowFloor, minContextWindowFloor } from '../lib/min-context-window.js';
@@ -94,7 +94,7 @@ export function setModelsReadyOnlyDefault(on: boolean): boolean {
   return isModelsReadyOnlyDefault();
 }
 
-// Every query parameter GET /v1/models reads as a model filter. When a request
+// Every query parameter GET /v1/models reads as a readiness filter. When a request
 // names any of them, it chose its own filter and the stored default stays out
 // of the way: `?execution_status=all` (or any value that is not a status) is
 // the explicit way to ask for the full catalog with the switch on.
@@ -103,6 +103,62 @@ const LISTING_FILTER_PARAMS = ['execution_status', 'available', 'connected', 're
 export function wantsReadyOnlyListing(query: Record<string, unknown>): boolean {
   if (LISTING_FILTER_PARAMS.some(param => query[param] !== undefined)) return false;
   return isModelsReadyOnlyDefault();
+}
+
+// Capability filters on GET /v1/models (#2555). They say what a model can do,
+// not whether it can run now, so they combine with the readiness filters above
+// and with the stored ready-only default instead of replacing it.
+export interface CapabilityFilters {
+  minContext?: number;
+  supportsTools?: boolean;
+  supportsVision?: boolean;
+  platform?: string;
+}
+
+/**
+ * Reads the capability filters from a query. A malformed value is an error
+ * rather than a filter that matches everything: the caller would take the full
+ * catalog for a list of, say, tool-capable models.
+ */
+export function parseCapabilityFilters(
+  query: Record<string, unknown>,
+): { filters: CapabilityFilters } | { param: string; message: string } {
+  const filters: CapabilityFilters = {};
+
+  if (query.min_context !== undefined) {
+    const value = query.min_context;
+    if (typeof value !== 'string' || !/^\d{1,15}$/.test(value)) {
+      return { param: 'min_context', message: 'min_context must be a whole number of tokens' };
+    }
+    filters.minContext = Number(value);
+  }
+
+  for (const [param, key] of [['supports_tools', 'supportsTools'], ['supports_vision', 'supportsVision']] as const) {
+    if (query[param] === undefined) continue;
+    const value = String(query[param]).toLowerCase();
+    if (value !== 'true' && value !== 'false') {
+      return { param, message: `${param} must be true or false` };
+    }
+    filters[key] = value === 'true';
+  }
+
+  if (query.platform !== undefined) {
+    if (typeof query.platform !== 'string' || query.platform.trim() === '') {
+      return { param: 'platform', message: 'platform must be one provider slug, for example groq' };
+    }
+    filters.platform = query.platform.trim().toLowerCase();
+  }
+
+  return { filters };
+}
+
+/** A model with no known context window never satisfies `min_context`. */
+export function matchesCapabilityFilters(model: NormalizedModel, filters: CapabilityFilters): boolean {
+  if (filters.minContext !== undefined && (model.contextWindow ?? -1) < filters.minContext) return false;
+  if (filters.supportsTools !== undefined && model.supportsTools !== filters.supportsTools) return false;
+  if (filters.supportsVision !== undefined && model.supportsVision !== filters.supportsVision) return false;
+  if (filters.platform !== undefined && !model.platforms.some(p => p.toLowerCase() === filters.platform)) return false;
+  return true;
 }
 
 /**
@@ -230,6 +286,21 @@ export function resolveAutoContextWindow(median: number | null): number {
 }
 
 /**
+ * servableContextWindow for a pool the router picks from (`auto`, a named
+ * chain), counting only the models that take tools. Coding agents are the
+ * clients that size themselves to this number, and they always send tools, so
+ * the router never gives them the others. A pool with many small chat-only
+ * models used to pull the number down to 26k, which left Codex compacting its
+ * history on every turn (#2554). Falls back to every model when none takes tools.
+ */
+export function agentContextWindow(
+  models: readonly { contextWindow: number | null; supportsTools: boolean }[],
+): number | null {
+  return servableContextWindow(models.filter(m => m.supportsTools).map(m => m.contextWindow))
+    ?? servableContextWindow(models.map(m => m.contextWindow));
+}
+
+/**
  * The largest prompt `auto` can serve for a tool-calling request (#2122,
  * #2087): the biggest advertised window among the active chain's enabled,
  * tool-capable models that have a routable key and pass the operator's
@@ -276,6 +347,10 @@ function routableModelSql(profileId: number | null): string {
 }
 
 export function buildModelListing(): ModelListing {
+  return withWalkReads(listModels);
+}
+
+function listModels(): ModelListing {
   const db = getDb();
   const routable = routableModelSql(getActiveProfileId(db));
   const availableExpr = `
@@ -379,9 +454,7 @@ export function buildModelListing(): ModelListing {
 
   // Already-advertised windows: the median of the divided values is the
   // divided median, so no second division here.
-  const autoContextWindow = servableContextWindow(
-    allListed.filter(m => m.available === 1).map(m => m.contextWindow),
-  );
+  const autoContextWindow = agentContextWindow(allListed.filter(m => m.available === 1));
 
   return { models: allListed, autoContextWindow };
 }

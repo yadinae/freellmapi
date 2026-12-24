@@ -66,6 +66,8 @@ import * as tombstoneCatalogAck from '../migrations/20261216_000001_tombstone_ca
 import * as contextWindowSource from '../migrations/20261217_000001_context_window_source.js';
 import * as qualityBench from '../migrations/20261217_000002_quality_bench.js';
 import * as discoveredLastSeen from '../migrations/20261217_000003_discovered_last_seen.js';
+import * as providerDailyCaps from '../migrations/20261222_000001_provider_daily_caps.js';
+import * as removeLogfareProvider from '../migrations/20261224_000001_remove_logfare_provider.js';
 
 export interface MigrationModule {
   up(db: Db): void;
@@ -143,6 +145,8 @@ export const TOMBSTONE_CATALOG_ACK_FILENAME = '20261216_000001_tombstone_catalog
 export const CONTEXT_WINDOW_SOURCE_FILENAME = '20261217_000001_context_window_source.ts';
 export const QUALITY_BENCH_FILENAME = '20261217_000002_quality_bench.ts';
 export const DISCOVERED_LAST_SEEN_FILENAME = '20261217_000003_discovered_last_seen.ts';
+export const PROVIDER_DAILY_CAPS_FILENAME = '20261222_000001_provider_daily_caps.ts';
+export const REMOVE_LOGFARE_PROVIDER_FILENAME = '20261224_000001_remove_logfare_provider.ts';
 
 export const DEFAULT_MIGRATIONS: readonly DefaultMigration[] = [
   { filename: LEGACY_BASELINE_FILENAME, module: legacyBaseline },
@@ -212,4 +216,6 @@ export const DEFAULT_MIGRATIONS: readonly DefaultMigration[] = [
   { filename: CONTEXT_WINDOW_SOURCE_FILENAME, module: contextWindowSource },
   { filename: QUALITY_BENCH_FILENAME, module: qualityBench },
   { filename: DISCOVERED_LAST_SEEN_FILENAME, module: discoveredLastSeen },
+  { filename: PROVIDER_DAILY_CAPS_FILENAME, module: providerDailyCaps },
+  { filename: REMOVE_LOGFARE_PROVIDER_FILENAME, module: removeLogfareProvider },
 ];

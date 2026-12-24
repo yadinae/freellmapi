@@ -148,12 +148,11 @@ export type Platform =
   | 'roboflow'
   | 'blaze'
   // Lucidity Composite, Api.Airforce and DreamPrompting expose daily free
-  // allowances; Waterfall and Logfare publish community / fair-use tiers.
+  // allowances; Waterfall publishes a community tier.
   | 'lucidity'
   | 'airforce'
   | 'dreamprompting'
   | 'waterfall'
-  | 'logfare'
   // B.AI — OpenAI-compatible gateway. Its catalog row is a live-tested,
   // limited-time 0-credit promotion, not a recurring free allowance.
   | 'bai'
@@ -465,6 +464,10 @@ export interface ApiKey {
   monthlyRequestCap?: number;
   /** Per-key monthly token cap (0 = unlimited, #1158). */
   monthlyTokenCap?: number;
+  /** Per-key provider-wide daily request cap override (0 = use env/default, #2307). */
+  dailyRequestCap?: number;
+  /** Per-key provider-wide daily token cap override (0 = use env/default, #2307). */
+  dailyTokenCap?: number;
   /** Current UTC month's successful usage against the caps above, with the
    *  ISO time of the next monthly reset. */
   monthlyUsage?: { requests: number; tokens: number; resetsAt: string };

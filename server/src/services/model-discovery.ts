@@ -355,7 +355,7 @@ const KIND_ID_MARKERS: ReadonlyArray<readonly [DiscoveredModelKind, RegExp]> = [
   // covers CLIP-style vision-embedding models (NV-CLIP) without reading
   // `clip` out of `eclipse`, and `gliner*` covers GLiNER PII/NER models.
   ['embedding', /^embed\w*$/],
-  ['embedding', /^bge$/],
+  ['embedding', /^(bge|gte|e5|minilm|mpnet|text2vec|embeddinggemma)$/],
   ['embedding', /retriev/],
   ['embedding', /clip$/],
   ['embedding', /^gliner\d*$/],
@@ -372,6 +372,7 @@ const KIND_ID_MARKERS: ReadonlyArray<readonly [DiscoveredModelKind, RegExp]> = [
   ['audio', /^tts$/],
   ['audio', /tts\d*$/],
   ['audio', /^cosyvoice\d*$/],
+  ['audio', /^(kokoro|chatterbox|csm|higgsaudio(v\d+)?)$/],
   // Video generation families only (Phase 6 review P2-2): Wan2.2's own tokens
   // (`wan2`, `t2v`, `i2v`) plus named generation families (HunyuanVideo,
   // CogVideo). A bare `video` token used to count, but video-UNDERSTANDING
@@ -423,6 +424,8 @@ const KIND_ID_BRAND_MARKERS: ReadonlyArray<readonly [DiscoveredModelKind, RegExp
   ['image', /^midjourney$/],
   ['image', /^ideogram\d*$/],
   ['image', /^recraft\d*$/],
+  ['image', /^bria$/],
+  ['image', /^banana$/],
 ];
 const KIND_ID_MARKER_TIERS = [KIND_ID_MARKERS, KIND_ID_WORD_MARKERS, KIND_ID_BRAND_MARKERS] as const;
 

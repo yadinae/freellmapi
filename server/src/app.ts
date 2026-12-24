@@ -55,6 +55,7 @@ import { addMissingV1Prefix } from './middleware/missing-v1.js';
 import { clientContextMiddleware } from './lib/client-context.js';
 import type { Config } from './lib/config.js';
 import { loadConfig } from './lib/config.js';
+import { isAllowedWebsite } from './lib/allowed-origins.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -219,10 +220,9 @@ export function createApp(config?: Config) {
   // The opposite slip (#1913): an OpenAI client given the bare origin as its
   // base URL calls `/models` and `/chat/completions` with no `/v1`.
   app.use(addMissingV1Prefix);
-  app.use(cors({
-    origin(origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) {
-      callback(null, !origin || allowedCorsOrigins.has(origin));
-    },
+  app.use(cors((req, callback) => {
+    const origin = req.headers.origin;
+    callback(null, { origin: !origin || allowedCorsOrigins.has(origin) || isAllowedWebsite(origin, (req as express.Request).path) });
   }));
   // Two-tier JSON body limits. The LLM wire surfaces carry vision payloads —
   // base64 images inline in the body (~33% inflation; google.ts forwards
@@ -254,7 +254,7 @@ export function createApp(config?: Config) {
   // Playground saves can carry new screenshots inline next to the transcript;
   // the router moves them into their own table (routes/conversations.ts). Their
   // larger body limit is parsed only after requireAuth (see the mount below),
-  // so an unauthenticated caller can never make the server buffer 50 MB.
+  // so an unauthenticated caller can never make the server buffer it.
   const defaultJson = express.json({ limit: '10mb' });
   app.use((req, res, next) => (req.path.startsWith('/api/conversations') ? next() : defaultJson(req, res, next)));
 
@@ -270,7 +270,7 @@ export function createApp(config?: Config) {
   // brute-forceable credential check without it. Dashboard traffic on the
   // shared /api/embeddings path shares the (generous, configurable) budget.
   app.use(
-    ['/api/tags', '/api/version', '/api/show', '/api/chat', '/api/generate', '/api/embed', '/api/embeddings'],
+    ['/api/tags', '/api/ps', '/api/version', '/api/show', '/api/chat', '/api/generate', '/api/embed', '/api/embeddings'],
     createProxyRateLimiter(cfg.proxyRateLimitRpm),
   );
   app.use(ollamaRouter);

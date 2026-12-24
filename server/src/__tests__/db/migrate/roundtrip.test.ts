@@ -69,6 +69,9 @@ const PLAYGROUND_ATTACHMENTS_FILENAME = '20261211_000001_playground_attachments.
 const TOMBSTONE_CATALOG_ACK_FILENAME = '20261216_000001_tombstone_catalog_ack.ts';
 const CONTEXT_WINDOW_SOURCE_FILENAME = '20261217_000001_context_window_source.ts';
 const QUALITY_BENCH_FILENAME = '20261217_000002_quality_bench.ts';
+const DISCOVERED_LAST_SEEN_FILENAME = '20261217_000003_discovered_last_seen.ts';
+const PROVIDER_DAILY_CAPS_FILENAME = '20261222_000001_provider_daily_caps.ts';
+const REMOVE_LOGFARE_PROVIDER_FILENAME = '20261224_000001_remove_logfare_provider.ts';
 
 interface SchemaRow {
   type: string;
@@ -185,6 +188,9 @@ describe('migration round trip', () => {
         TOMBSTONE_CATALOG_ACK_FILENAME,
         CONTEXT_WINDOW_SOURCE_FILENAME,
         QUALITY_BENCH_FILENAME,
+        DISCOVERED_LAST_SEEN_FILENAME,
+        PROVIDER_DAILY_CAPS_FILENAME,
+        REMOVE_LOGFARE_PROVIDER_FILENAME,
       ]);
     } finally {
       db.close();

@@ -1,5 +1,6 @@
 import { listSpecialists, serveSpecialist } from '../services/specialist-text.js';
 import crypto from 'crypto';
+import { resolveRequestId } from '../lib/client-context.js';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
@@ -25,6 +26,7 @@ import { checkVisionCapacity } from '../lib/vision-gate.js';
 import { routeOutputBudget } from '../lib/output-cap.js';
 import { resolveTaskType } from '../lib/task-type.js';
 import { normalizeMessageImages } from '../lib/image-normalize.js';
+import { expandStoredImages, missingImages } from '../services/playground-attachments.js';
 import { repairToolArguments, toolSchemaMap } from '../lib/tool-args.js';
 import { invalidToolArgumentsError, invalidToolCallReasons, isToolArgumentValidationEnabled } from '../lib/tool-validate.js';
 import { isGracefulMidstreamCloseEnabled } from '../lib/graceful-midstream.js';
@@ -38,7 +40,7 @@ import { logRequest } from '../lib/request-log.js';
 import { observeServedModel } from '../lib/served-model.js';
 import { parseCacheDirective, cacheActive, isCacheableTemperature, computeCacheKey, getCachedResponse, storeCachedResponse, getCachedStreamResponse, storeCachedStreamResponse, STREAM_CACHE_MAX_BYTES } from '../services/cache.js';
 import { normalizeIdempotencyKey, hashIdempotencyKey, computeIdempotencyFingerprint, lookupIdempotencyReplay, storeIdempotencyResult } from '../services/idempotency.js';
-import { runFallbackLoop, newFallbackState, fallbackRoutingTokens, recordUpstreamSuccess, exhaustedRetryError, setFallbackHeaders, exhaustionErrorPayload, setExhaustionHeaders, type AttemptRecord, REASONING_HOLD_MAX_MS } from '../lib/fallback-loop.js';
+import { runFallbackLoop, newFallbackState, fallbackRoutingTokens, recordUpstreamSuccess, exhaustedRetryError, setFallbackHeaders, exhaustionErrorPayload, noProviderKeyError, setExhaustionHeaders, type AttemptRecord, REASONING_HOLD_MAX_MS } from '../lib/fallback-loop.js';
 import { routedViaValue, safeHeaderValue } from '../lib/header-value.js';
 import { applyTokenBudget, tokenBudgetMessage } from '../lib/guardrails.js';
 import { samplingParamSchemaFields, pickSamplingParams, supportedParametersForPlatforms } from '../lib/sampling-params.js';
@@ -46,7 +48,7 @@ import { enforceJsonContent } from '../lib/structured-output.js';
 import type { Platform } from '@freellmapi/shared/types.js';
 import { inferQuotaPoolKey, type QuotaObservationContext } from '../services/provider-quota.js';
 import { isUnifyEnabled, getModelGroups, resolveRequestedIdForDispatch } from '../services/model-groups.js';
-import { advertisedContextWindow, autoMaxContextWindow, buildModelListing, readyNowFilter, resolveAutoContextWindow, servableContextWindow, wantsReadyOnlyListing, type NormalizedModel } from '../services/model-listing.js';
+import { advertisedContextWindow, agentContextWindow, autoMaxContextWindow, buildModelListing, matchesCapabilityFilters, parseCapabilityFilters, readyNowFilter, resolveAutoContextWindow, servableContextWindow, wantsReadyOnlyListing, type CapabilityFilters, type NormalizedModel } from '../services/model-listing.js';
 import { buildCodexCatalog } from '../services/codex-catalog.js';
 import { claudeFamilyDiscoveryEntries, resolveListedClaudeAlias } from '../services/anthropic-map.js';
 import { compressRequest, formatCompressionHeader } from '../services/compression/pipeline.js';
@@ -116,10 +118,7 @@ function quotaContextForRoute(route: RouteResult, endpoint: string): QuotaObserv
 }
 
 export function getRequestGroupId(req: Request): string {
-  const raw = req.headers['x-request-id'];
-  const value = Array.isArray(raw) ? raw[0] : raw;
-  const trimmed = value?.trim();
-  return trimmed || crypto.randomUUID();
+  return resolveRequestId(req);
 }
 
 function shortRequestId(requestId: string): string {
@@ -373,13 +372,25 @@ proxyRouter.get('/models', (req: Request, res: Response) => {
     ready: 'ready', needskey: 'needsKey', exhausted: 'exhausted',
   };
   const es = esValues[String(req.query.execution_status ?? '').toLowerCase()];
+  const capabilities = parseCapabilityFilters(req.query);
+  if ('message' in capabilities) {
+    res.status(400).json({
+      error: { message: capabilities.message, type: 'invalid_request_error', code: 'invalid_value', param: capabilities.param },
+    });
+    return;
+  }
 
   res.json({
     object: 'list',
     // #2051: with the dashboard switch on, a request that names no filter of
     // its own lists only what can take a request right now. Any filter in the
     // query (including `?execution_status=all`) keeps the behaviour above.
-    data: buildCatalogEntries({ onlyAvailable, executionStatus: es, readyOnly: wantsReadyOnlyListing(req.query) }),
+    data: buildCatalogEntries({
+      onlyAvailable,
+      executionStatus: es,
+      readyOnly: wantsReadyOnlyListing(req.query),
+      capabilities: capabilities.filters,
+    }),
   });
 });
 
@@ -400,11 +411,13 @@ proxyRouter.get('/codex/models', (req, res) => {
 // Without it, `client.models.retrieve(id)` and every gateway that validates a
 // model id before routing (LiteLLM proxy config checks, OpenAI Agents SDK
 // model caps, eval harnesses) answers 404 even though chat completions for
-// the same id work fine. Served from the SAME builder as the list, so what a
-// client lists is byte-for-byte what it retrieves; unknown ids get OpenAI's
-// error shape (type: invalid_request_error). The id may itself contain
-// slashes (openrouter-style ids): the wildcard capture rejoins them, and a
-// URL-encoded %2F arrives decoded through Express's plain :id capture.
+// the same id work fine. Listed ids return the listed entry byte-for-byte;
+// a routable member id / platform pin / compat alias falls back to the
+// owning group's listed entry so retrieve agrees with chat (#2591). Unknown
+// ids get OpenAI's error shape (type: invalid_request_error). The id may
+// itself contain slashes (openrouter-style ids): the wildcard capture
+// rejoins them, and a URL-encoded %2F arrives decoded through Express's
+// plain :id capture.
 const MODEL_RETRIEVE_MAX_ID_LEN = 300;
 proxyRouter.get(['/models/:id', '/models/*rest'], (req: Request, res: Response) => {
   if (!requireInferenceAuth(req, res)) return;
@@ -419,7 +432,7 @@ proxyRouter.get(['/models/:id', '/models/*rest'], (req: Request, res: Response) 
     });
     return;
   }
-  const entry = buildCatalogEntries().find(m => m.id === id);
+  const entry = findCatalogEntryForRetrieve(id);
   if (!entry) {
     res.status(404).json({
       error: { message: `Model not found: ${id}`, type: 'invalid_request_error', code: 'model_not_found', param: 'id' },
@@ -429,6 +442,46 @@ proxyRouter.get(['/models/:id', '/models/*rest'], (req: Request, res: Response) 
   res.json({ ...entry, object: 'model' });
 });
 
+function maybeDecodeModelId(id: string): string | null {
+  if (!/%[0-9A-Fa-f]{2}/.test(id)) return null;
+  try {
+    const decoded = decodeURIComponent(id);
+    return decoded !== id ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * models.retrieve: the listed id first (byte-for-byte with GET /v1/models),
+ * then the same selectors chat completions already dispatch on — a member's
+ * raw `model_id`, `platform:model_id`, a qualified member id, or a group's
+ * compatibility alias. A match returns the owning group's listed entry so
+ * retrieve and chat agree on every routable id (#2591).
+ */
+function findCatalogEntryForRetrieve(id: string): Record<string, unknown> | undefined {
+  const entries = buildCatalogEntries();
+  const decoded = maybeDecodeModelId(id);
+  return lookupCatalogEntry(entries, id)
+    ?? (decoded ? lookupCatalogEntry(entries, decoded) : undefined);
+}
+
+function lookupCatalogEntry(
+  entries: Array<Record<string, unknown>>,
+  id: string,
+): Record<string, unknown> | undefined {
+  const exact = entries.find(m => m.id === id);
+  if (exact) return exact;
+
+  const groups = getModelGroups();
+  const resolved = resolveRequestedIdForDispatch(id, groups);
+  // A pin on a provider that is off: chat refuses it, so the lookup does too.
+  if (!resolved || resolveModelGroupCandidates(resolved.memberDbIds, resolved.demotedDbIds).length === 0) return undefined;
+  const owner = groups.find(g => g.members.some(m => m.model_db_id === resolved.memberDbIds[0]));
+  if (!owner) return undefined;
+  return entries.find(m => m.id === owner.canonicalId);
+}
+
 // The whole OpenAI-shaped /v1/models body, as one array of entries: the two
 // router entries (`auto`, `fusion`), the Claude-family discovery aliases (#880),
 // one entry per named fallback chain (`auto:<name>`), then the catalog rows.
@@ -437,9 +490,9 @@ proxyRouter.get(['/models/:id', '/models/*rest'], (req: Request, res: Response) 
 // is OpenAI's `models.retrieve`, which LiteLLM-style gateways and eval
 // harnesses (lm-evaluation-harness, OpenAI SDK `.models.retrieve()`) call
 // before routing; a 404 there breaks those clients even when chat works.
-// The `?available=` / `?execution_status=` filters narrow the catalog rows;
-// `auto`, `fusion` and the named chains are router entries, not models with
-// keys of their own — with one exception (Phase 10, round-2 fix):
+// The `?available=` / `?execution_status=` and capability filters narrow the
+// catalog rows; `auto`, `fusion` and the named chains are router entries, not
+// models with keys of their own — with one exception (Phase 10, round-2 fix):
 // `?available=true` omits `auto`/`fusion` when the active chain cannot serve
 // at all, since listing an entry flagged `available: false` inside an
 // available-only list contradicts that list's contract. The named chains
@@ -456,6 +509,7 @@ function buildCatalogEntries(filters: {
   onlyAvailable?: boolean;
   executionStatus?: NormalizedModel['executionStatus'];
   readyOnly?: boolean;
+  capabilities?: CapabilityFilters;
 } = {}): Array<Record<string, unknown>> {
   const { models: allListed, autoContextWindow } = buildModelListing();
   // One number, four surfaces (Phase 5): the virtual entries report the
@@ -487,7 +541,7 @@ function buildCatalogEntries(filters: {
                    AND (m.key_id IS NULL OR k.id = m.key_id)
                )
            ) AS usable,
-           (SELECT json_group_array(m2.context_window)
+           (SELECT json_group_array(json_object('contextWindow', m2.context_window, 'supportsTools', m2.supports_tools))
             FROM profile_models pm2
             JOIN models m2 ON m2.id = pm2.model_db_id AND m2.enabled = 1
             WHERE pm2.profile_id = p.id AND pm2.enabled = 1) AS ctxs
@@ -542,6 +596,10 @@ function buildCatalogEntries(filters: {
     : filters.executionStatus
       ? listed.filter(m => m.executionStatus === filters.executionStatus)
       : listed;
+  const { capabilities } = filters;
+  const catalogRows = capabilities
+    ? esFiltered.filter(m => matchesCapabilityFilters(m, capabilities))
+    : esFiltered;
 
   const chainReady = (model: string): boolean => {
     if (!readyNow) return true;
@@ -623,7 +681,10 @@ function buildCatalogEntries(filters: {
     ...(listAuto ? [autoEntry, fusionEntry] : []),
     ...claudeFamilyEntries,
     ...profileRows.filter(p => chainReady(`auto:${p.name.toLowerCase()}`)).map(p => {
-      const ctx = advertisedContextWindow(servableContextWindow(JSON.parse(p.ctxs ?? '[]') as (number | null)[]));
+      const members = JSON.parse(p.ctxs ?? '[]') as { contextWindow: number | null; supportsTools: number }[];
+      const ctx = advertisedContextWindow(agentContextWindow(
+        members.map(m => ({ contextWindow: m.contextWindow, supportsTools: m.supportsTools === 1 })),
+      ));
       return {
         id: `auto:${p.name.toLowerCase()}`,
         object: 'model',
@@ -637,7 +698,7 @@ function buildCatalogEntries(filters: {
         unavailable_reason: p.usable === 1 ? null : 'no_models',
       };
     }),
-    ...esFiltered.map(m => ({
+    ...catalogRows.map(m => ({
       id: m.id,
       object: 'model',
       created: 0,
@@ -661,6 +722,10 @@ function buildCatalogEntries(filters: {
       // param is only advertised when every platform the router might pick
       // honors it.
       supported_parameters: supportedParametersForPlatforms(m.platforms, { tools: m.supportsTools }),
+      // The values the capability filters above match on (#2555).
+      platforms: m.platforms,
+      supports_tools: m.supportsTools,
+      supports_vision: m.supportsVision,
     })),
   ];
 }
@@ -1597,6 +1662,10 @@ proxyRouter.post('/completions', async (req: Request, res: Response) => {
   const requestedModelLabel = clientModel ?? 'auto';
   // Claude alias from GET /v1/models → the Claude family map, as on /v1/chat/completions.
   const claudeAlias = resolveListedClaudeAlias(clientModel);
+  if (claudeAlias?.kind === 'refused') {
+    res.status(404).json({ error: { message: claudeAlias.message, type: 'invalid_request_error', code: 'model_not_found', param: 'model' } });
+    return;
+  }
   const requestedModel = claudeAlias?.kind === 'model' ? claudeAlias.modelId : claudeAlias ? 'auto' : clientModel;
   const aliasTierChain = claudeAlias?.kind === 'tier' ? resolveModelGroupCandidates(claudeAlias.dbIds) : [];
   const max_tokens = parsed.data.max_tokens != null && parsed.data.max_tokens > 0
@@ -1642,14 +1711,15 @@ proxyRouter.post('/completions', async (req: Request, res: Response) => {
         const placeholders = members.map(() => '?').join(',');
         const anyEnabled = db.prepare(`SELECT 1 FROM models m WHERE m.id IN (${placeholders}) AND m.enabled = 1 AND NOT ${retiredUpstreamSwitchedOffSql(getActiveProfileId(db))} LIMIT 1`).get(...members);
         // Honest statuses: a model whose providers exist but have no usable key
-        // is a server-side configuration gap (503), not a client mistake; a
+        // is a configuration gap (see noProviderKeyError), not an unknown id; a
         // disabled/unknown model is a 404 model_not_found (OpenAI semantics).
         if (anyEnabled) {
-          res.status(503).json({
+          const { status, type, code } = noProviderKeyError();
+          res.status(status).json({
             error: {
               message: `Model '${requestedModel}' has no providers with an enabled key. Add a provider API key for it, use 'auto' (or omit the 'model' field) to auto-route, or call /v1/models for the available list.`,
-              type: 'service_unavailable',
-              code: 'no_providers_configured',
+              type,
+              code,
             },
             execution_id: requestGroupId,
           });
@@ -2101,6 +2171,10 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
   // A Claude alias from GET /v1/models routes through the Claude family map
   // (a pinned model, auto, or a tier pool), the same as on /v1/messages.
   const claudeAlias = resolveListedClaudeAlias(clientModel);
+  if (claudeAlias?.kind === 'refused') {
+    res.status(404).json({ error: { message: claudeAlias.message, type: 'invalid_request_error', code: 'model_not_found', param: 'model' } });
+    return;
+  }
   const requestedModel = claudeAlias?.kind === 'model' ? claudeAlias.modelId : claudeAlias ? 'auto' : clientModel;
   const aliasTierChain = claudeAlias?.kind === 'tier' ? resolveModelGroupCandidates(claudeAlias.dbIds) : [];
   // Agent-tolerant knob normalization (#200): max_tokens <= 0 means "no
@@ -2244,6 +2318,20 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
   // provider-side cache prefix stays stable across requests. Neutral no-op for
   // the unified key and for profiles without a prompt.
   messages = prependSystemPrompt(messages, auth.systemPrompt);
+
+  // The Playground asks to hear about an image that is gone (its chat was
+  // deleted in another tab): it often still has it, and sends it again.
+  if (req.headers['x-stored-images'] === 'required') {
+    const missing = missingImages(getDb(), messages.flatMap(m => Array.isArray(m.content)
+      ? m.content.map(b => (b as { image_url?: { url?: unknown } })?.image_url?.url) : []));
+    if (missing.length > 0) {
+      res.status(409).json({
+        error: { message: 'Some images are no longer stored on the server', type: 'invalid_request_error', code: 'stored_images_missing', missing },
+      });
+      return;
+    }
+  }
+  expandStoredImages(getDb(), messages);
 
   // Downscale over-threshold inline images before estimation/routing so the
   // token budget, payload limits, and upstream transfer all see the shrunk
@@ -2586,9 +2674,11 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
         generationOptions: { stop, parallel_tool_calls, ...samplingParams },
       })
     : null;
-  if (idemKey && idemFingerprint) {
-    const keyHash = hashIdempotencyKey(idemKey);
-    const claim = lookupIdempotencyReplay(keyHash, idemFingerprint);
+  // Two apps can pick the same key ("1" is common), so it only counts within the
+  // credential that sent it. An app must never read another app's answer.
+  const idemKeyHash = idemKey ? hashIdempotencyKey(callerScopedSessionKey(auth, idemKey)) : null;
+  if (idemKeyHash && idemFingerprint) {
+    const claim = lookupIdempotencyReplay(idemKeyHash, idemFingerprint);
     if (claim.kind === 'replay') {
       // Replay consumes NO provider quota — same zero-cost rationale as a
       // cache hit, so request/usage bookkeeping is skipped here too.
@@ -2705,15 +2795,16 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
         // Distinguish a catalog-disabled model (404 model_not_found, OpenAI
         // semantics) from one whose providers are present but unusable
         // (chain-disabled / no key) — the latter is a server-side
-        // configuration gap, so it renders an honest 503.
+        // configuration gap (see noProviderKeyError).
         const placeholders = members.map(() => '?').join(',');
         const anyEnabled = db.prepare(`SELECT 1 FROM models m WHERE m.id IN (${placeholders}) AND m.enabled = 1 AND NOT ${retiredUpstreamSwitchedOffSql(getActiveProfileId(db))} LIMIT 1`).get(...members);
         if (anyEnabled) {
-          res.status(503).json({
+          const { status, type, code } = noProviderKeyError();
+          res.status(status).json({
             error: {
               message: `Model '${requestedModel}' has no providers with an enabled key. Add a provider API key for it, use 'auto' (or omit the 'model' field) to auto-route, or call /v1/models for the available list.`,
-              type: 'service_unavailable',
-              code: 'no_providers_configured',
+              type,
+              code,
             },
             execution_id: requestGroupId,
           });
@@ -3574,12 +3665,12 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
         // (finish_reason 'length') is NOT stored — replaying a cut-off answer
         // would be worse than regenerating, matching the cache policy below.
         if (
-          idemKey
+          idemKeyHash
           && idemFingerprint
           && result.choices?.[0]?.finish_reason !== 'length'
         ) {
           storeIdempotencyResult(
-            hashIdempotencyKey(idemKey),
+            idemKeyHash,
             idemFingerprint,
             200,
             outboundBody,

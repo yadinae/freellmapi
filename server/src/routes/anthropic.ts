@@ -25,14 +25,14 @@ import { midStreamErrorMessage, sanitizeProviderErrorMessage } from '../lib/erro
 import { convertDocumentBlock, documentRejectionMessage } from '../lib/anthropic-documents.js';
 import { isClientAbortError, newClientAbortError, newHedgeAbortError, isUpstreamClassificationOutput } from '../lib/error-classify.js';
 import { logRequest } from '../lib/request-log.js';
-import { extractApiToken, getStickyModel, setStickyModel, providerSafeStop, sessionIdentityMessages } from './proxy.js';
+import { extractApiToken, getRequestGroupId, getStickyModel, setStickyModel, providerSafeStop, sessionIdentityMessages } from './proxy.js';
 import { runFallbackLoop, newFallbackState, fallbackRoutingTokens, recordUpstreamSuccess, type ExhaustionBody, setFallbackHeaders, setExhaustionHeaders, type AttemptRecord, type FallbackState, REASONING_HOLD_MAX_MS } from '../lib/fallback-loop.js';
 import { routedViaValue, safeHeaderValue } from '../lib/header-value.js';
 import { isFusionModel, runFusion, fusionConfigSchema, FusionError, FUSION_MODEL_ID, type FusionConfig } from '../services/fusion.js';
 import type { CompletionOptions } from '../providers/base.js';
 import { startStreamKeepalive, streamKeepaliveMs } from '../lib/stream-keepalive.js';
 import { applyTokenBudget, tokenBudgetMessage } from '../lib/guardrails.js';
-import { resolveAnthropicModel, classifyClaudeFamily, claudeFamilyDiscoveryEntries } from '../services/anthropic-map.js';
+import { resolveAnthropicModel, classifyClaudeFamily, claudeFamilyDiscoveryEntries, unmappedClaudeNameError } from '../services/anthropic-map.js';
 import { isUnifyEnabled, getModelGroups, resolveRequestedIdForDispatch } from '../services/model-groups.js';
 import type { ReasoningEffort } from '../lib/sampling-params.js';
 import { buildModelListing, readyNowFilter, wantsReadyOnlyListing } from '../services/model-listing.js';
@@ -757,6 +757,11 @@ export async function handleMessages(req: Request, res: Response): Promise<void>
   // Resolve the model through the operator's Claude-family map (opus/sonnet/
   // haiku/default → auto | a pinned catalog model). A concrete catalog id pins
   // directly. `pinned` drives the analytics requested-model label.
+  const refusedName = unmappedClaudeNameError(routedModel);
+  if (refusedName) {
+    sendError(res, 404, 'not_found_error', refusedName);
+    return;
+  }
   const resolved = resolveAnthropicModel(routedModel);
 
   // A non-Claude id that resolveAnthropicModel could not pin to an enabled
@@ -956,7 +961,7 @@ export async function handleMessages(req: Request, res: Response): Promise<void>
     state,
     attemptLog,
     requireVision: hasImage,
-    logIdentity: { surface: 'anthropic messages', requestedModel },
+    logIdentity: { surface: 'anthropic messages', requestId: getRequestGroupId(req), requestedModel },
     clientGone: () => clientGone,
     abortInFlight: () => { hedgeAbort.abort(newHedgeAbortError()); hedgeAbort = new AbortController(); },
     streaming: stream === true,
