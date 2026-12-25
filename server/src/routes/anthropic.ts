@@ -40,7 +40,7 @@ import { buildModelListing, readyNowFilter, wantsReadyOnlyListing } from '../ser
 import { compressRequest, formatCompressionHeader } from '../services/compression/pipeline.js';
 import { normalizeMessageImages } from '../lib/image-normalize.js';
 import { maybeServeAnthropicWebSearch, serverToolUseToText, webSearchResultToText } from '../lib/anthropic-web-search.js';
-import { emptyCompletionError, isReasoningOnlyEmptyCompletion } from '../lib/empty-turn.js';
+import { emptyCompletionError, isReasoningOnlyEmptyCompletion, reasoningTokensOf } from '../lib/empty-turn.js';
 import { applyDecisionRouting, routingStrategyHeader } from '../services/routing-decision.js';
 
 // Anthropic-compatible Messages API (`POST /v1/messages`). This is a thin
@@ -1011,6 +1011,7 @@ export async function handleMessages(req: Request, res: Response): Promise<void>
         throw emptyCompletionError(route.displayName, {
           reasoning: (respMsg as any)?.reasoning_content ?? (respMsg as any)?.reasoning,
           finishReason: result.choices?.[0]?.finish_reason,
+          reasoningTokens: result.usage?.completion_tokens_details?.reasoning_tokens,
         });
       }
       // #809: bare "safe"/"unsafe" classification output from a relay is an
@@ -1088,12 +1089,12 @@ export async function handleMessages(req: Request, res: Response): Promise<void>
 
       res.setHeader('X-Routed-Via', routedViaValue(route.platform, route.modelId));
       setFallbackHeaders(res, attempt, attemptLog);
-      logRequest(route.platform, route.modelId, route.keyId, 'success', promptTokens, completionTokens, Date.now() - start, null, null, pinnedModelId, null, 'http');
+      logRequest(route.platform, route.modelId, route.keyId, 'success', promptTokens, completionTokens, Date.now() - start, null, null, pinnedModelId, null, 'http', null, result.usage?.completion_tokens_details?.reasoning_tokens ?? null);
       res.json(anthropicResponse);
       return 'done';
     },
     logFailure: (route, err) => {
-      logRequest(route.platform, route.modelId, route.keyId, 'error', estimatedInputTokens, 0, Date.now() - start, sanitizeProviderErrorMessage(err.message), null, pinnedModelId, null, 'http', failureAttributionFor(err));
+      logRequest(route.platform, route.modelId, route.keyId, 'error', estimatedInputTokens, 0, Date.now() - start, sanitizeProviderErrorMessage(err.message), null, pinnedModelId, null, 'http', failureAttributionFor(err), reasoningTokensOf(err));
     },
     onFatal: (route, err, attempt) => {
       setFallbackHeaders(res, attempt, attemptLog);
@@ -1359,7 +1360,7 @@ async function streamCompletion(
   let nextIndex = 0;
   let outputChars = 0;
   let upstreamFinish: string | null = null;
-  let upstreamUsage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | undefined;
+  let upstreamUsage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } } | undefined;
   // #1589: classifier results arriving on a stream chunk, carried to
   // message_delta.delta verbatim (#2011 moved them into `delta`).
   let upstreamSafeguardResults: unknown;
@@ -1620,7 +1621,7 @@ async function streamCompletion(
       // Reasoning-only skips the model for this request and may fail over
       // even after a #1642 commit: the thinking was never sent (#2519).
       if (!clippedByProbeBudget(upstreamFinish, ctx.clientMaxTokens)) {
-        throw emptyCompletionError(route.displayName, { reasoning: reasoningBuf, finishReason: upstreamFinish, detail: 'stream produced no content and no tool calls' });
+        throw emptyCompletionError(route.displayName, { reasoning: reasoningBuf, finishReason: upstreamFinish, detail: 'stream produced no content and no tool calls', reasoningTokens: upstreamUsage?.completion_tokens_details?.reasoning_tokens });
       }
     }
 
@@ -1677,7 +1678,7 @@ async function streamCompletion(
 
     recordUpstreamSuccess(route, upstreamUsage?.total_tokens ?? inputTokens + outputTokens, ctx.state);
     if (!ctx.pinned || ctx.stickyScope) setStickyModel(ctx.sessionMessages, route.modelDbId, ctx.sessionId, ctx.stickyScope ?? ctx.strategyKey);
-    logRequest(route.platform, route.modelId, route.keyId, 'success', inputTokens, outputTokens, Date.now() - ctx.start, null, null, ctx.pinnedModelId, null, 'http');
+    logRequest(route.platform, route.modelId, route.keyId, 'success', inputTokens, outputTokens, Date.now() - ctx.start, null, null, ctx.pinnedModelId, null, 'http', null, upstreamUsage?.completion_tokens_details?.reasoning_tokens ?? null);
   } catch (err: any) {
     if (err instanceof StreamAlreadyStarted) throw err;
     // Client abort mid-stream: the pump's own `if (ctx.clientGone()) break`
@@ -1696,7 +1697,7 @@ async function streamCompletion(
       // honestly instead of leaving Claude Code hanging, and stop the retry loop.
       writeSse(res, 'error', { type: 'error', error: { type: 'api_error', message: midStreamErrorMessage(route.displayName, err) } });
       try { res.end(); } catch { /* socket gone */ }
-      logRequest(route.platform, route.modelId, route.keyId, 'error', ctx.estimatedInputTokens, outputChars, Date.now() - ctx.start, sanitizeProviderErrorMessage(err.message), null, ctx.pinnedModelId, null, 'http', failureAttributionFor(err));
+      logRequest(route.platform, route.modelId, route.keyId, 'error', ctx.estimatedInputTokens, outputChars, Date.now() - ctx.start, sanitizeProviderErrorMessage(err.message), null, ctx.pinnedModelId, null, 'http', failureAttributionFor(err), reasoningTokensOf(err));
       throw new StreamAlreadyStarted();
     }
     // No message_start sent yet — bubble to the outer loop for failover.

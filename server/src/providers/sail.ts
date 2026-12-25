@@ -303,8 +303,8 @@ export class SailProvider extends BaseProvider {
       prompt_tokens: usage?.input_tokens ?? 0,
       completion_tokens: usage?.output_tokens ?? 0,
       total_tokens: usage?.total_tokens ?? (usage?.input_tokens ?? 0) + (usage?.output_tokens ?? 0),
-      prompt_tokens_details: { cached_tokens: usage?.input_tokens_details?.cached_tokens ?? 0 },
-      completion_tokens_details: { reasoning_tokens: usage?.output_tokens_details?.reasoning_tokens ?? 0 },
+      ...(usage?.input_tokens_details ? { prompt_tokens_details: { cached_tokens: usage.input_tokens_details.cached_tokens ?? 0 } } : {}),
+      ...(usage?.output_tokens_details ? { completion_tokens_details: { reasoning_tokens: usage.output_tokens_details.reasoning_tokens ?? 0 } } : {}),
     };
   }
 

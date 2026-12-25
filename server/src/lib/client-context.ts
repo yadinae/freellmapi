@@ -83,5 +83,5 @@ export function setRequestRoutingStrategy(strategy: PresetStrategy | undefined):
  *  OpenAI wire and record as null. A no-op outside a request scope. */
 export function setRequestMaxTokens(maxTokens: number | null | undefined): void {
   const store = storage.getStore();
-  if (store) store.maxTokens = maxTokens != null && maxTokens > 0 ? maxTokens : null;
+  if (store) store.maxTokens = typeof maxTokens === 'number' && Number.isFinite(maxTokens) && maxTokens > 0 ? Math.trunc(maxTokens) : null;
 }

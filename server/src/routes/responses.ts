@@ -58,7 +58,7 @@ import {
 import { applyDecisionRouting, routingStrategyHeader } from '../services/routing-decision.js';
 import { resolveListedClaudeAlias } from '../services/anthropic-map.js';
 import { ToolCallAccumulator, type ToolCallAcc } from '../lib/tool-call-accumulator.js';
-import { emptyCompletionError } from '../lib/empty-turn.js';
+import { emptyCompletionError, reasoningTokensOf } from '../lib/empty-turn.js';
 
 export const responsesRouter = Router();
 
@@ -1595,7 +1595,7 @@ export async function handleResponses(req: Request, res: Response): Promise<void
             // on hidden reasoning before any visible text: fail over, but skip
             // the cooldown/penalty (not a provider-health signal).
             // Reasoning-only skips the model for this request (#2519).
-            throw emptyCompletionError(route.displayName, { reasoning: reasoningBeforeAnswer, finishReason: upstreamFinish });
+            throw emptyCompletionError(route.displayName, { reasoning: reasoningBeforeAnswer, finishReason: upstreamFinish, reasoningTokens: upstreamUsage?.completion_tokens_details?.reasoning_tokens });
           }
 
           // A truncated or filtered turn ends as `incomplete`, not `completed`,
@@ -1680,7 +1680,7 @@ export async function handleResponses(req: Request, res: Response): Promise<void
               latencyMs: Date.now() - start,
               error: safe,
             });
-            logRequest(route.platform, route.modelId, route.keyId, 'error', estimatedInputTokens, 0, Date.now() - start, safe, ttfbMs, null, null, 'http', failureAttributionFor(streamErr));
+            logRequest(route.platform, route.modelId, route.keyId, 'error', estimatedInputTokens, 0, Date.now() - start, safe, ttfbMs, null, null, 'http', failureAttributionFor(streamErr), reasoningTokensOf(streamErr));
             try { sse('response.failed', { response: { id: responseId, object: 'response', status: 'failed', error: { message: midStreamErrorMessage(route.displayName, streamErr), type: 'stream_error' } } }); } catch { /* socket gone */ }
             try { if (!res.writableEnded) res.end(); } catch { /* socket gone */ }
             return 'committed';
@@ -1742,7 +1742,7 @@ export async function handleResponses(req: Request, res: Response): Promise<void
       // Empty completion → fail over via the shared loop (see the streaming
       // path); finish_reason 'length' skips the cooldown/penalty.
       if (!text && toolCalls.length === 0) {
-        throw emptyCompletionError(route.displayName, { reasoning: completionReasoningText(result), finishReason: result.choices[0]?.finish_reason });
+        throw emptyCompletionError(route.displayName, { reasoning: completionReasoningText(result), finishReason: result.choices[0]?.finish_reason, reasoningTokens: result.usage?.completion_tokens_details?.reasoning_tokens });
       }
       // #809 / quota notices: an upstream classification word or a relay
       // quota notice in place of the reply is a dead turn — fail over.
@@ -1812,7 +1812,7 @@ export async function handleResponses(req: Request, res: Response): Promise<void
         latencyMs: latency,
         error: safeError,
       });
-      logRequest(route.platform, route.modelId, route.keyId, 'error', estimatedInputTokens, 0, latency, safeError, null, null, null, 'http', failureAttributionFor(err));
+      logRequest(route.platform, route.modelId, route.keyId, 'error', estimatedInputTokens, 0, latency, safeError, null, null, null, 'http', failureAttributionFor(err), reasoningTokensOf(err));
     },
     onFatal: (route, err, attempt) => {
       const error = { message: `Provider error (${route.displayName}): ${sanitizeProviderErrorMessage(err.message)}`, type: 'provider_error' };

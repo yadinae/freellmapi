@@ -13,6 +13,7 @@ vi.mock('../../services/request-retention.js', () => ({
 import { initDb, getDb } from '../../db/index.js';
 import { logRequest } from '../../lib/request-log.js';
 import { clientContextMiddleware, setRequestMaxTokens } from '../../lib/client-context.js';
+import { emptyCompletionError, reasoningTokensOf } from '../../lib/empty-turn.js';
 
 interface RequestRow {
   max_tokens: number | null;
@@ -67,6 +68,34 @@ describe('logRequest max_tokens / reasoning_tokens recording', () => {
       logRequest('groq', 'llama', 7, 'success', 10, 5, 120, null, null, null, null, 'http');
     });
     expect(latestRequest()).toEqual({ max_tokens: 256, reasoning_tokens: null });
+  });
+
+  it('empty-completion error row carries the attempt reasoning_tokens', () => {
+    const err = emptyCompletionError('Nemotron', {
+      reasoning: 'thinking…',
+      finishReason: 'length',
+      reasoningTokens: 1498,
+    });
+    expect(reasoningTokensOf(err)).toBe(1498);
+    inRequestScope(() => {
+      setRequestMaxTokens(1500);
+      logRequest('nvidia', 'nemotron', 7, 'error', 465, 0, 18000, err.message, null, null, null, 'http', null, reasoningTokensOf(err));
+    });
+    expect(latestRequest()).toEqual({ max_tokens: 1500, reasoning_tokens: 1498 });
+  });
+
+  it('reasoningTokensOf is NULL for errors without a usage breakdown', () => {
+    expect(reasoningTokensOf(new Error('boom'))).toBeNull();
+    expect(reasoningTokensOf(emptyCompletionError('X', { reasoning: 't' }))).toBeNull();
+    expect(reasoningTokensOf(null)).toBeNull();
+  });
+
+  it('non-numeric max_tokens from an untyped surface records NULL, never throws', () => {
+    inRequestScope(() => {
+      setRequestMaxTokens([1500] as unknown as number);
+      logRequest('google', 'gemini', 7, 'success', 10, 5, 120, null, null, null, null, 'http');
+    });
+    expect(latestRequest()).toEqual({ max_tokens: null, reasoning_tokens: null });
   });
 
   it('outside a request scope both default to NULL', () => {

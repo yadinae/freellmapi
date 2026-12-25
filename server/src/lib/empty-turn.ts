@@ -20,11 +20,16 @@ export type EmptyCompletionError = Error & {
   skipBench?: true;
   skipModelForRequest?: true;
   reasoningOnly?: true;
+  // Upstream-reported reasoning token count for this attempt, when the
+  // provider sent a usage breakdown. Carried so the failure row can record
+  // how much of the client's output budget reasoning consumed — the exact
+  // shape this error represents. Observability only.
+  reasoningTokens?: number;
 };
 
 export function emptyCompletionError(
   displayName: string,
-  turn: { reasoning?: unknown; finishReason?: string | null; detail?: string },
+  turn: { reasoning?: unknown; finishReason?: string | null; detail?: string; reasoningTokens?: number | null },
 ): EmptyCompletionError {
   const reasoningOnly = typeof turn.reasoning === 'string' && turn.reasoning.trim().length > 0;
   const detail = reasoningOnly
@@ -32,11 +37,20 @@ export function emptyCompletionError(
     : turn.detail;
   const err: EmptyCompletionError = new Error(`empty completion from ${displayName}${detail ? ` (${detail})` : ''}`);
   if (turn.finishReason === 'length') err.skipBench = true;
+  if (typeof turn.reasoningTokens === 'number' && Number.isFinite(turn.reasoningTokens)) {
+    err.reasoningTokens = turn.reasoningTokens;
+  }
   if (reasoningOnly) {
     err.skipModelForRequest = true;
     err.reasoningOnly = true;
   }
   return err;
+}
+
+/** Reasoning token count an empty-completion error carried, if any. */
+export function reasoningTokensOf(err: unknown): number | null {
+  const value = (err as { reasoningTokens?: unknown } | null | undefined)?.reasoningTokens;
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 /** True for a reasoning-only empty turn: nothing but thinking was produced. */

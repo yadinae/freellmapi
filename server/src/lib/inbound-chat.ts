@@ -58,7 +58,7 @@ import { startStreamKeepalive, streamKeepaliveMs } from './stream-keepalive.js';
 import { getStickyModel, setStickyModel } from '../routes/proxy.js';
 import type { CompletionOptions } from '../providers/base.js';
 import { ToolCallAccumulator, type ToolCallAcc } from './tool-call-accumulator.js';
-import { emptyCompletionError, isReasoningOnlyEmptyCompletion } from './empty-turn.js';
+import { emptyCompletionError, isReasoningOnlyEmptyCompletion, reasoningTokensOf } from './empty-turn.js';
 
 export interface InboundChatRequest {
   model?: string;
@@ -336,7 +336,7 @@ export async function runInboundChat(
         // mirroring the Anthropic surface's non-streaming check (#1184).
         // Reasoning-only skips the model for this request (#2519).
         if (!text && toolCalls.length === 0) {
-          throw emptyCompletionError(route.displayName, { reasoning, finishReason: result.choices?.[0]?.finish_reason });
+          throw emptyCompletionError(route.displayName, { reasoning, finishReason: result.choices?.[0]?.finish_reason, reasoningTokens: result.usage?.completion_tokens_details?.reasoning_tokens });
         }
         // #809: a bare "safe"/"unsafe" classification word from a relay is an
         // upstream filter, not the requested model — fail over like an empty
@@ -581,7 +581,7 @@ export async function runInboundChat(
         // hop is invisible to the client.
         if (!text && toolCalls.length === 0) {
           if (clientGone) return 'committed';
-          throw emptyCompletionError(route.displayName, { reasoning, finishReason });
+          throw emptyCompletionError(route.displayName, { reasoning, finishReason, reasoningTokens: upstreamUsage?.completion_tokens_details?.reasoning_tokens });
         }
         // #809: bare "safe"/"unsafe" classification output from a relay is an
         // upstream filter, not the requested model — fail over like an empty
@@ -662,6 +662,8 @@ export async function runInboundChat(
         pin.pinnedLabel,
         null,
         'http',
+        null,
+        reasoningTokensOf(error),
       );
     },
     onFatal: (route, error, attempt) => {

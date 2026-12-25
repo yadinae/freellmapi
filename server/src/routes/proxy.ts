@@ -54,7 +54,7 @@ import { claudeFamilyDiscoveryEntries, resolveListedClaudeAlias } from '../servi
 import { compressRequest, formatCompressionHeader } from '../services/compression/pipeline.js';
 import { applyDecisionRouting, routingStrategyHeader } from '../services/routing-decision.js';
 import { startStreamKeepalive, streamKeepaliveMs } from '../lib/stream-keepalive.js';
-import { emptyCompletionError, isReasoningOnlyEmptyCompletion } from '../lib/empty-turn.js';
+import { emptyCompletionError, isReasoningOnlyEmptyCompletion, reasoningTokensOf } from '../lib/empty-turn.js';
 
 export const proxyRouter = Router();
 
@@ -1988,7 +1988,7 @@ proxyRouter.post('/completions', async (req: Request, res: Response) => {
               latencyMs: Date.now() - start,
               error: sanitizeProviderErrorMessage(streamErr.message),
             });
-            logRequest(route.platform, route.modelId, route.keyId, 'error', estimatedInputTokens, totalOutputTokens, Date.now() - start, sanitizeProviderErrorMessage(streamErr.message), ttfbMs, pinnedModelId, null, 'http', failureAttributionFor(streamErr));
+            logRequest(route.platform, route.modelId, route.keyId, 'error', estimatedInputTokens, totalOutputTokens, Date.now() - start, sanitizeProviderErrorMessage(streamErr.message), ttfbMs, pinnedModelId, null, 'http', failureAttributionFor(streamErr), reasoningTokensOf(streamErr));
             return 'committed';
           }
           throw streamErr;
@@ -2007,7 +2007,7 @@ proxyRouter.post('/completions', async (req: Request, res: Response) => {
       if (!text) {
         // finish_reason 'length' = output budget consumed by hidden reasoning
         // before any visible text: fail over without a cooldown/penalty.
-        throw emptyCompletionError(route.displayName, { reasoning: completionReasoningText(result), finishReason: result.choices?.[0]?.finish_reason });
+        throw emptyCompletionError(route.displayName, { reasoning: completionReasoningText(result), finishReason: result.choices?.[0]?.finish_reason, reasoningTokens: result.usage?.completion_tokens_details?.reasoning_tokens });
       }
       // #809: a bare "safe"/"unsafe" classification word from a relay is an
       // upstream filter, not the requested model — fail over like an empty
@@ -2080,7 +2080,7 @@ proxyRouter.post('/completions', async (req: Request, res: Response) => {
         latencyMs: latency,
         error: safeError,
       });
-      logRequest(route.platform, route.modelId, route.keyId, 'error', estimatedInputTokens, 0, latency, safeError, null, pinnedModelId, null, 'http', failureAttributionFor(err));
+      logRequest(route.platform, route.modelId, route.keyId, 'error', estimatedInputTokens, 0, latency, safeError, null, pinnedModelId, null, 'http', failureAttributionFor(err), reasoningTokensOf(err));
     },
     onFatal: (route, err, attempt) => {
       const body = {
@@ -3320,7 +3320,7 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
             // the cooldown/penalty (not a provider-health signal).
             // Reasoning-only skips the model for this request and may fail
             // over even after a #1642 commit: no answer went out (#2519).
-            throw emptyCompletionError(route.displayName, { reasoning: streamReasoning, finishReason: upstreamFinish, detail: 'stream produced no content and no tool calls' });
+            throw emptyCompletionError(route.displayName, { reasoning: streamReasoning, finishReason: upstreamFinish, detail: 'stream produced no content and no tool calls', reasoningTokens: (usageChunk as { usage?: TokenUsage } | null)?.usage?.completion_tokens_details?.reasoning_tokens });
           }
           // #809: a bare "safe"/"unsafe" classification word streamed by a
           // relay is an upstream filter, not the requested model — fail over
@@ -3483,7 +3483,7 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
               latencyMs: Date.now() - start,
               error: sanitizeProviderErrorMessage(streamErr.message),
             });
-            logRequest(route.platform, route.modelId, route.keyId, 'error', estimatedInputTokens, totalOutputTokens, Date.now() - start, sanitizeProviderErrorMessage(streamErr.message), ttfbMs, pinnedModelId, null, 'http', failureAttributionFor(streamErr));
+            logRequest(route.platform, route.modelId, route.keyId, 'error', estimatedInputTokens, totalOutputTokens, Date.now() - start, sanitizeProviderErrorMessage(streamErr.message), ttfbMs, pinnedModelId, null, 'http', failureAttributionFor(streamErr), reasoningTokensOf(streamErr));
             return 'committed';
           }
           // No real content sent yet — bubble to the shared loop, which
@@ -3525,7 +3525,7 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
           // hops in one chain). Still fail over, but skipBench tells the shared
           // loop not to cooldown/penalize a healthy model for a truncated turn.
           // Reasoning-only skips the model for this request (#2519).
-          throw emptyCompletionError(route.displayName, { reasoning: completionReasoningText(result), finishReason: result.choices?.[0]?.finish_reason });
+          throw emptyCompletionError(route.displayName, { reasoning: completionReasoningText(result), finishReason: result.choices?.[0]?.finish_reason, reasoningTokens: result.usage?.completion_tokens_details?.reasoning_tokens });
         }
         // #809: a bare "safe"/"unsafe" classification word from a relay is an
         // upstream filter, not the requested model — fail over like an empty
@@ -3729,7 +3729,7 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
         latencyMs: latency,
         error: safeError,
       });
-      logRequest(route.platform, route.modelId, route.keyId, 'error', estimatedInputTokens, 0, latency, safeError, null, pinnedModelId, null, 'http', failureAttributionFor(err));
+      logRequest(route.platform, route.modelId, route.keyId, 'error', estimatedInputTokens, 0, latency, safeError, null, pinnedModelId, null, 'http', failureAttributionFor(err), reasoningTokensOf(err));
     },
     onFatal: (route, err, attempt) => {
       // Non-retryable error (bare 4xx, etc.): don't retry.
