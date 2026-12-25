@@ -53,6 +53,7 @@ import {
 import { sanitizeProviderErrorMessage } from './error-redaction.js';
 import { newClientAbortError, isUpstreamClassificationOutput } from './error-classify.js';
 import { logRequest } from './request-log.js';
+import { setRequestMaxTokens } from './client-context.js';
 import { startStreamKeepalive, streamKeepaliveMs } from './stream-keepalive.js';
 import { getStickyModel, setStickyModel } from '../routes/proxy.js';
 import type { CompletionOptions } from '../providers/base.js';
@@ -214,6 +215,7 @@ export async function runInboundChat(
     return;
   }
   const defaultMaxTokens = input.defaultMaxTokens ?? 1024;
+  setRequestMaxTokens(input.maxTokens);
   const maxTokens = input.maxTokens
     ?? (budget.maxTokens != null ? Math.min(defaultMaxTokens, budget.maxTokens) : defaultMaxTokens);
 
@@ -412,6 +414,8 @@ export async function runInboundChat(
           pin.pinnedLabel,
           null,
           'http',
+          null,
+          result.usage?.completion_tokens_details?.reasoning_tokens ?? null,
         );
         wire.sendNonStream(res, normalized);
         return 'done';
@@ -422,7 +426,7 @@ export async function runInboundChat(
       let reasoning = '';
       let finishReason: string | null = null;
       let outputTokens = 0;
-      let upstreamUsage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | undefined;
+      let upstreamUsage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } } | undefined;
       // #2241: ToolCallAccumulator, not `index ?? 0`, so a delta that packs
       // several complete calls without a valid index stays several calls.
       const toolCallAcc = new ToolCallAccumulator();
@@ -617,6 +621,8 @@ export async function runInboundChat(
           pin.pinnedLabel,
           null,
           'http',
+          null,
+          upstreamUsage?.completion_tokens_details?.reasoning_tokens ?? null,
         );
         return 'done';
       } catch (error: any) {

@@ -14,6 +14,7 @@ import { getDb } from '../db/index.js';
 import { retiredUpstreamSwitchedOffSql } from '../services/model-state.js';
 import { getActiveProfileId } from '../services/profile-models.js';
 import { resolveAuth, prependSystemPrompt, invalidApiKeyMessage } from '../lib/system-prompt.js';
+import { setRequestMaxTokens } from '../lib/client-context.js';
 import { maybeInjectSystemDate } from '../lib/system-date.js';
 import { isUnifyEnabled, getModelGroups, resolveRequestedIdForDispatch } from '../services/model-groups.js';
 import { contentToString, estimateInputTokens, messageHasImage } from '../lib/content.js';
@@ -761,6 +762,7 @@ export async function handleResponses(req: Request, res: Response): Promise<void
       : { type: 'json_object' } as ResponseFormat;
   }
 
+  setRequestMaxTokens(reqData.max_output_tokens);
   const completionOpts = {
     temperature: reqData.temperature ?? undefined,
     max_tokens: reqData.max_output_tokens ?? undefined,
@@ -1654,7 +1656,7 @@ export async function handleResponses(req: Request, res: Response): Promise<void
             inputTokens,
             outputTokens,
           });
-          logRequest(route.platform, route.modelId, route.keyId, 'success', inputTokens, outputTokens, Date.now() - start, null, ttfbMs, null, null, 'http');
+          logRequest(route.platform, route.modelId, route.keyId, 'success', inputTokens, outputTokens, Date.now() - start, null, ttfbMs, null, null, 'http', null, upstreamUsage?.completion_tokens_details?.reasoning_tokens ?? null);
           return 'done';
         } catch (streamErr: any) {
           // Client abort mid-stream: the pump's own `if (clientGone) break`
@@ -1795,7 +1797,7 @@ export async function handleResponses(req: Request, res: Response): Promise<void
         inputTokens: promptTokens,
         outputTokens: completionTokens,
       });
-      logRequest(route.platform, route.modelId, route.keyId, 'success', promptTokens, completionTokens, Date.now() - start, null, null, null, null, 'http');
+      logRequest(route.platform, route.modelId, route.keyId, 'success', promptTokens, completionTokens, Date.now() - start, null, null, null, null, 'http', null, result.usage?.completion_tokens_details?.reasoning_tokens ?? null);
       return 'done';
     },
     logFailure: (route, err, attempt) => {

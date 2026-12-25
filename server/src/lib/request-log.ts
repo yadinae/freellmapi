@@ -115,6 +115,12 @@ export function logRequest(
   // model — written only when the failure-attribution setting is on; NULL
   // everywhere else, including every success row and every historical row.
   failureAttribution: string | null = null,
+  // Upstream-reported reasoning token count (usage.completion_tokens_details
+  // .reasoning_tokens) when the provider sent a breakdown; NULL when it did
+  // not or the attempt never produced usage. Observability only — pairs with
+  // the client max_tokens from the request context to diagnose reasoning
+  // models spending the whole output budget before any visible text.
+  reasoningTokens: number | null = null,
 ): boolean {
   try {
     const db = getDb();
@@ -123,9 +129,9 @@ export function logRequest(
     const client = getClientContext();
     const tx = db.transaction(() => {
       const insert = db.prepare(`
-        INSERT INTO requests (platform, model_id, key_id, status, input_tokens, output_tokens, latency_ms, error, ttfb_ms, requested_model, served_model, client_ip, client_user_agent, client_agent, caller, model_db_id, failure_attribution)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(platform, modelId, keyId, status, inputTokens, outputTokens, latencyMs, error, ttfbMs, requestedModel, servedModel, client.ip, client.userAgent, client.agent, caller, resolveModelDbId(db, platform, modelId, keyId), failureAttribution);
+        INSERT INTO requests (platform, model_id, key_id, status, input_tokens, output_tokens, latency_ms, error, ttfb_ms, requested_model, served_model, client_ip, client_user_agent, client_agent, caller, model_db_id, failure_attribution, max_tokens, reasoning_tokens)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(platform, modelId, keyId, status, inputTokens, outputTokens, latencyMs, error, ttfbMs, requestedModel, servedModel, client.ip, client.userAgent, client.agent, caller, resolveModelDbId(db, platform, modelId, keyId), failureAttribution, client.maxTokens ?? null, reasoningTokens);
 
       // Report the row id back to the fallback loop's attempt trace (if one is
       // active): the LAST id noted during a loop run is the terminal row the

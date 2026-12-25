@@ -11,6 +11,12 @@ export interface ClientContext {
   /** The preset a decision model picked for this request (#1354), read by the
    *  router while the 'decision' strategy is active. Unset = Balanced. */
   routingStrategy?: PresetStrategy;
+  /** The client's requested output budget (max_tokens / max_output_tokens),
+   *  recorded verbatim on every requests row for this call so empty-
+   *  completion shapes (reasoning eats the whole budget) are diagnosable.
+   *  null = client set none, or a non-positive "no limit". Observability
+   *  only; routing never reads it. */
+  maxTokens?: number | null;
   /** The caller's X-Request-Id, or a generated one. Also stamped on every log
    *  line that this request writes (#2601). */
   requestId?: string;
@@ -70,4 +76,12 @@ export function getClientContext(): ClientContext {
 export function setRequestRoutingStrategy(strategy: PresetStrategy | undefined): void {
   const store = storage.getStore();
   if (store) store.routingStrategy = strategy;
+}
+
+/** Record the client's requested max_tokens for request logging. Surfaces
+ *  call this once after parsing; non-positive values mean "no limit" on the
+ *  OpenAI wire and record as null. A no-op outside a request scope. */
+export function setRequestMaxTokens(maxTokens: number | null | undefined): void {
+  const store = storage.getStore();
+  if (store) store.maxTokens = maxTokens != null && maxTokens > 0 ? maxTokens : null;
 }

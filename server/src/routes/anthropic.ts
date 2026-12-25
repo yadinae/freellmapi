@@ -12,6 +12,7 @@ import type {
 import { routeRequest, resolveModelGroupCandidates, resolveRoutingChain, resolveStickyPreference, resolveRequestStrategy, autoChainAvailability, routingReserveTokens, failureAttributionFor, type RouteResult, type ResolvedChain, type ChainRow } from '../services/router.js';
 import { getDb, getSetting } from '../db/index.js';
 import { resolveAuth, prependSystemPrompt, invalidApiKeyMessage, type ResolvedAuth } from '../lib/system-prompt.js';
+import { setRequestMaxTokens } from '../lib/client-context.js';
 import { maybeInjectSystemDate } from '../lib/system-date.js';
 import { contentToString, estimateInputTokens } from '../lib/content.js';
 import { checkVisionCapacity } from '../lib/vision-gate.js';
@@ -634,6 +635,7 @@ export async function handleMessages(req: Request, res: Response): Promise<void>
   // surface would cap it and serve. Gate on what the client actually sent,
   // then resolve the default against the budget remainder.
   const clientMaxTokens = body.max_tokens != null && body.max_tokens > 0 ? body.max_tokens : undefined;
+  setRequestMaxTokens(clientMaxTokens);
   const { temperature, top_p, stream } = body;
 
   const converted = convertRequest(body);

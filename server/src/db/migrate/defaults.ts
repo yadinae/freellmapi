@@ -68,6 +68,7 @@ import * as qualityBench from '../migrations/20261217_000002_quality_bench.js';
 import * as discoveredLastSeen from '../migrations/20261217_000003_discovered_last_seen.js';
 import * as providerDailyCaps from '../migrations/20261222_000001_provider_daily_caps.js';
 import * as removeLogfareProvider from '../migrations/20261224_000001_remove_logfare_provider.js';
+import * as requestMaxTokens from '../migrations/20261225_000001_request_max_tokens.js';
 
 export interface MigrationModule {
   up(db: Db): void;
@@ -147,6 +148,7 @@ export const QUALITY_BENCH_FILENAME = '20261217_000002_quality_bench.ts';
 export const DISCOVERED_LAST_SEEN_FILENAME = '20261217_000003_discovered_last_seen.ts';
 export const PROVIDER_DAILY_CAPS_FILENAME = '20261222_000001_provider_daily_caps.ts';
 export const REMOVE_LOGFARE_PROVIDER_FILENAME = '20261224_000001_remove_logfare_provider.ts';
+export const REQUEST_MAX_TOKENS_FILENAME = '20261225_000001_request_max_tokens.ts';
 
 export const DEFAULT_MIGRATIONS: readonly DefaultMigration[] = [
   { filename: LEGACY_BASELINE_FILENAME, module: legacyBaseline },
@@ -218,4 +220,5 @@ export const DEFAULT_MIGRATIONS: readonly DefaultMigration[] = [
   { filename: DISCOVERED_LAST_SEEN_FILENAME, module: discoveredLastSeen },
   { filename: PROVIDER_DAILY_CAPS_FILENAME, module: providerDailyCaps },
   { filename: REMOVE_LOGFARE_PROVIDER_FILENAME, module: removeLogfareProvider },
+  { filename: REQUEST_MAX_TOKENS_FILENAME, module: requestMaxTokens },
 ];

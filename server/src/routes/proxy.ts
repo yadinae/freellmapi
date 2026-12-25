@@ -1,6 +1,6 @@
 import { listSpecialists, serveSpecialist } from '../services/specialist-text.js';
 import crypto from 'crypto';
-import { resolveRequestId } from '../lib/client-context.js';
+import { resolveRequestId, setRequestMaxTokens } from '../lib/client-context.js';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
@@ -1668,6 +1668,7 @@ proxyRouter.post('/completions', async (req: Request, res: Response) => {
   }
   const requestedModel = claudeAlias?.kind === 'model' ? claudeAlias.modelId : claudeAlias ? 'auto' : clientModel;
   const aliasTierChain = claudeAlias?.kind === 'tier' ? resolveModelGroupCandidates(claudeAlias.dbIds) : [];
+  setRequestMaxTokens(parsed.data.max_tokens);
   const max_tokens = parsed.data.max_tokens != null && parsed.data.max_tokens > 0
     ? parsed.data.max_tokens : 128;
   const stop = providerSafeStop(parsed.data.stop);
@@ -2064,7 +2065,7 @@ proxyRouter.post('/completions', async (req: Request, res: Response) => {
         inputTokens: promptTokens,
         outputTokens: completionTokens,
       });
-      logRequest(route.platform, route.modelId, route.keyId, 'success', promptTokens, completionTokens, Date.now() - start, null, null, pinnedModelId, null, 'http');
+      logRequest(route.platform, route.modelId, route.keyId, 'success', promptTokens, completionTokens, Date.now() - start, null, null, pinnedModelId, null, 'http', null, result.usage?.completion_tokens_details?.reasoning_tokens ?? null);
       return 'done';
     },
     logFailure: (route, err, attempt) => {
@@ -2185,6 +2186,7 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
   // absent max_tokens to the budget remainder before the options objects are
   // built from it.
   const requestedMaxTokens = parsed.data.max_tokens ?? parsed.data.max_completion_tokens;
+  setRequestMaxTokens(requestedMaxTokens);
   let max_tokens = requestedMaxTokens != null && requestedMaxTokens > 0
     ? requestedMaxTokens : undefined;
   // Extended sampling/output params (seed, penalties, response_format…),
@@ -3450,7 +3452,8 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
             outputTokens,
           });
           logRequest(route.platform, route.modelId, route.keyId, 'success', inputTokens, outputTokens, Date.now() - start, null, ttfbMs, pinnedModelId,
-            observeServedModel({ platform: route.platform, requestedModel: route.modelId, servedModel: upstreamModel }), 'http');
+            observeServedModel({ platform: route.platform, requestedModel: route.modelId, servedModel: upstreamModel }), 'http', null,
+            upstreamUsage?.completion_tokens_details?.reasoning_tokens ?? null);
           return 'done';
         } catch (streamErr: any) {
           // Client abort mid-stream: the pump's own `if (clientGone) break`
@@ -3709,7 +3712,8 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
           outputTokens: completionTokens,
         });
         logRequest(route.platform, route.modelId, route.keyId, 'success', promptTokens, completionTokens, Date.now() - start, null, null, pinnedModelId,
-          observeServedModel({ platform: route.platform, requestedModel: route.modelId, servedModel: upstreamModel }), 'http');
+          observeServedModel({ platform: route.platform, requestedModel: route.modelId, servedModel: upstreamModel }), 'http', null,
+          result.usage?.completion_tokens_details?.reasoning_tokens ?? null);
         return 'done';
       }
     },
