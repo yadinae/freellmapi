@@ -506,6 +506,7 @@ function listProviderQualifiedModels(): NormalizedModel[] {
     endpoint_scope: string;
     endpoint_label: string | null;
     context_window: number | null;
+    context_window_source: ContextWindowSource | null;
     enabled: number;
     available: number;
     intelligence_rank: number;
@@ -522,7 +523,7 @@ function listProviderQualifiedModels(): NormalizedModel[] {
                AND NULLIF(trim(k.label), '') IS NOT NULL
              ORDER BY CASE WHEN k.id = m.key_id THEN 0 ELSE 1 END, k.id ASC
              LIMIT 1) AS endpoint_label,
-           m.context_window, m.enabled AS enabled, ${availableExpr} AS available,
+           m.context_window, m.context_window_source, m.enabled AS enabled, ${availableExpr} AS available,
            m.intelligence_rank, m.supports_tools, m.supports_vision
     FROM models m
     WHERE ${routable}
@@ -549,6 +550,7 @@ function listProviderQualifiedModels(): NormalizedModel[] {
       available: row.available,
       enabled: row.enabled,
       contextWindow: advertisedContextWindow(row.context_window),
+      contextWindowSource: asContextWindowSource(row.context_window_source),
       intel: row.intelligence_rank,
       platforms: [row.platform],
       supportsTools: row.supports_tools === 1,
