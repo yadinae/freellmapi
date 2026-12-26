@@ -35,6 +35,8 @@ const PURE_MODULES = [
   'budget.ts',
   // Shared by the provider, media and embeddings request paths (#1331).
   'credential.ts',
+  // Vendor-documented context-window table (local Phase 3 port); pure data.
+  'documented-context-windows.ts',
   // One empty-turn rule for every chat surface (#2519).
   'empty-turn.ts',
   'error-classify.ts',
