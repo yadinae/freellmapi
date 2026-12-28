@@ -27,6 +27,7 @@ import {
   parseRegProxy,
   normalizeProxyUrl,
 } from '../../lib/proxy.js';
+import { isClientAbortError, newClientAbortError } from '../../lib/error-classify.js';
 
 // #838 reads the OS-wide proxy (scutil/reg/gsettings) as a last-resort
 // fallback when neither the env nor the DB configures one. A developer
@@ -280,6 +281,112 @@ describe('SOCKS socket timeout guard (#666)', () => {
       expect(socketTimeoutOf(reqSpy)).toBe(120_000);
       vi.restoreAllMocks();
     }
+  });
+});
+
+// Classification leak (2026-12-27, per-key SOCKS): headers arrived, the
+// client hung up before the first body byte, req.destroy() made the
+// IncomingMessage emit Node's bare literal `aborted`, and the hand-rolled
+// body stream passed it through — losing the client-abort marker, so the
+// attempt logged as a provider-timeout error row and benched the route.
+// The body stream must error with the signal's marked reason instead,
+// exactly as undici propagates signal.reason on the direct path.
+describe('SOCKS body stream abort classification', () => {
+  // A response whose headers arrive but whose body never does, until the
+  // test drives it. req.destroy() echoes Node's teardown shape: the
+  // IncomingMessage errors with the bare literal `aborted`.
+  function stubHangingSocksResponse() {
+    let resRef: any;
+    const impl = ((_opts: any, cb: any) => {
+      const req = new EventEmitter() as any;
+      req.write = () => {};
+      req.destroy = () => { resRef?.emit('error', new Error('aborted')); };
+      req.end = () => {
+        const res = new EventEmitter() as any;
+        res.statusCode = 200;
+        res.statusMessage = 'OK';
+        res.headers = {};
+        res.destroy = () => {};
+        resRef = res;
+        cb(res);
+      };
+      return req;
+    }) as any;
+    vi.spyOn(https, 'request').mockImplementation(impl);
+    return () => resRef;
+  }
+
+  beforeEach(() => {
+    applyProxyUrl('socks5h://127.0.0.1:1080');
+  });
+
+  it('client abort mid-body rejects the read with the marked client-abort error', async () => {
+    stubHangingSocksResponse();
+    const ac = new AbortController();
+    const res = await proxyFetch('https://api.example.com/v1', { method: 'POST', signal: ac.signal }, 'radeon', 'chat', 600_000);
+    const reading = res.text();
+    ac.abort(newClientAbortError());
+    const err = await reading.catch((e: unknown) => e);
+    expect(isClientAbortError(err)).toBe(true);
+    expect((err as Error).message).not.toBe('aborted');
+  });
+
+  it('client abort errors the body even when req.destroy() emits nothing', async () => {
+    // Real Node emits the res error asynchronously; a transport that
+    // emits nothing at all must not leave the reader hanging — the abort
+    // listener itself errors the stream with the marked reason.
+    const impl = ((_opts: any, cb: any) => {
+      const req = new EventEmitter() as any;
+      req.write = () => {};
+      req.destroy = () => {};
+      req.end = () => {
+        const res = new EventEmitter() as any;
+        res.statusCode = 200;
+        res.statusMessage = 'OK';
+        res.headers = {};
+        res.destroy = () => {};
+        cb(res);
+      };
+      return req;
+    }) as any;
+    vi.spyOn(https, 'request').mockImplementation(impl);
+    const ac = new AbortController();
+    const res = await proxyFetch('https://api.example.com/v1', { method: 'POST', signal: ac.signal }, 'radeon', 'chat', 600_000);
+    const reading = res.text();
+    ac.abort(newClientAbortError());
+    const err = await reading.catch((e: unknown) => e);
+    expect(isClientAbortError(err)).toBe(true);
+  });
+
+  it('plain timer abort mid-body rejects with the tagged AbortError, not bare `aborted`', async () => {
+    stubHangingSocksResponse();
+    const ac = new AbortController();
+    const res = await proxyFetch('https://api.example.com/v1', { method: 'POST', signal: ac.signal }, 'radeon', 'chat', 600_000);
+    const reading = res.text();
+    ac.abort(); // default AbortError reason = provider deadline shape
+    const err = await reading.catch((e: unknown) => e) as Error;
+    expect(err.name).toBe('AbortError');
+    expect(err.message).toContain('The operation was aborted (radeon, chat, 600s)');
+  });
+
+  it('genuine upstream body error passes through untouched when the signal never fired', async () => {
+    const getRes = stubHangingSocksResponse();
+    const ac = new AbortController();
+    const res = await proxyFetch('https://api.example.com/v1', { method: 'POST', signal: ac.signal }, 'radeon', 'chat', 600_000);
+    const reading = res.text();
+    getRes().emit('error', new Error('socket hang up'));
+    await expect(reading).rejects.toThrow('socket hang up');
+  });
+
+  it('normal completion detaches the abort listener (late abort is harmless)', async () => {
+    const getRes = stubHangingSocksResponse();
+    const ac = new AbortController();
+    const res = await proxyFetch('https://api.example.com/v1', { method: 'POST', signal: ac.signal }, 'radeon', 'chat', 600_000);
+    const reading = res.text();
+    getRes().emit('data', Buffer.from('{"ok":true}'));
+    getRes().emit('end');
+    await expect(reading).resolves.toBe('{"ok":true}');
+    expect(() => ac.abort(newClientAbortError())).not.toThrow();
   });
 });
 

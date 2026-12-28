@@ -796,6 +796,27 @@ function socksFetch(
   };
 
   return new Promise((resolve, reject) => {
+    // Body-stream state, filled in once response headers arrive. The abort
+    // listener below must be able to error the body stream with the marked
+    // abort reason: destroying `req` alone makes the IncomingMessage emit
+    // Node's bare literal `aborted`, which loses the client-abort / hedge
+    // marker and downstream reads as a provider timeout (mis-logged error
+    // row + bench; observed 2026-12-27 on the per-key SOCKS path). The
+    // undici direct path propagates signal.reason into body reads natively;
+    // this hand-rolled stream has to do it itself.
+    let bodyController: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let bodySettled = false;
+    const onAbort = () => {
+      detachAbort();
+      req.destroy();
+      reject(abortRejection()); // no-op once headers resolved the promise
+      if (bodyController && !bodySettled) {
+        bodySettled = true;
+        bodyController.error(abortRejection());
+      }
+    };
+    const detachAbort = () => signal?.removeEventListener('abort', onAbort);
+
     const req = transport.request({
       hostname: url.hostname,
       port,
@@ -813,6 +834,7 @@ function socksFetch(
       lookup: socksHostnameLookup,
     }, (res) => {
       if (signal?.aborted) {
+        detachAbort();
         res.destroy();
         reject(abortRejection());
         return;
@@ -823,11 +845,30 @@ function socksFetch(
 
       const body = new ReadableStream({
         start(controller) {
-          res.on('data', (chunk: Buffer) => controller.enqueue(new Uint8Array(chunk)));
-          res.on('end', () => controller.close());
-          res.on('error', (err: Error) => controller.error(err));
+          bodyController = controller;
+          res.on('data', (chunk: Buffer) => {
+            if (!bodySettled) controller.enqueue(new Uint8Array(chunk));
+          });
+          res.on('end', () => {
+            if (bodySettled) return;
+            bodySettled = true;
+            detachAbort();
+            controller.close();
+          });
+          res.on('error', (err: Error) => {
+            if (bodySettled) return;
+            bodySettled = true;
+            detachAbort();
+            // If our signal fired, this error is the socket teardown echo
+            // (bare `aborted`); surface the marked reason instead so the
+            // classification survives. A genuine upstream error with the
+            // signal unfired passes through untouched.
+            controller.error(signal?.aborted ? abortRejection() : err);
+          });
         },
         cancel() {
+          bodySettled = true;
+          detachAbort();
           res.destroy();
         },
       });
@@ -840,7 +881,18 @@ function socksFetch(
       resolve(new Response(body, { status, statusText, headers: hdrs }));
     });
 
-    req.on('error', (err) => reject(err));
+    req.on('error', (err) => {
+      detachAbort();
+      reject(err); // no-op once headers resolved the promise
+      // Post-headers, a request-level error must still terminate the body
+      // stream (with the marked reason when our signal caused it) instead
+      // of leaving the reader hanging until a watchdog fires.
+      if (bodyController && !bodySettled) {
+        bodySettled = true;
+        detachAbort();
+        bodyController.error(signal?.aborted ? abortRejection() : err);
+      }
+    });
     req.on('timeout', () => {
       req.destroy();
       reject(new Error('timeout'));
@@ -852,10 +904,11 @@ function socksFetch(
         reject(abortRejection());
         return;
       }
-      signal.addEventListener('abort', () => {
-        req.destroy();
-        reject(abortRejection());
-      }, { once: true });
+      // NOT { once: true } + fire-and-forget: the listener must stay armed
+      // across the body read (headers resolving the promise does not end
+      // the request), and detachAbort removes it on end/error/cancel so a
+      // completed stream never leaks it onto a long-lived composed signal.
+      signal.addEventListener('abort', onAbort);
     }
 
     if (init?.body) {

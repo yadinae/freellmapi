@@ -57,6 +57,7 @@ import {
   isKeyAuthError,
   isClientAbortError,
   isHedgeAbortError,
+  isAbortLikeError,
   isDailyQuotaExhaustedError,
   isPaymentRequiredError,
   isModelNotFoundError,
@@ -2528,7 +2529,25 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
       // no logFailure 'error' row — and no further attempts either: nobody is
       // waiting, and there is no socket to render anything to. The finally
       // below still frees the in-flight lease.
-      if (isClientAbortError(err)) {
+      //
+      // The second arm is the classification-leak backstop: some transport
+      // paths lose the marker and surface a bare abort-shaped error instead
+      // (the SOCKS body stream used to pass through Node's literal
+      // `aborted`; fixed in lib/proxy.ts, but any future path that drops
+      // the marker lands here). When the client is verifiably gone and the
+      // error is abort-like, it is the same event — canceled row, no bench.
+      // Hedge aborts are excluded explicitly: their marker path below owns
+      // the budget-expiry rendering even if the client also vanished. A
+      // structured HTTP status also excludes: an upstream 401/429/5xx whose
+      // body text happens to contain "aborted" is provider bookkeeping
+      // (auth bench, cooldown), not a teardown echo. Accepted trade-off: a
+      // genuine provider deadline that fires in the same window as the
+      // disconnect is indistinguishable from the leak and books no bench —
+      // one missed light bench, self-healing on the next request.
+      // clientGone false → behavior is exactly as before (retryable+bench).
+      if (isClientAbortError(err)
+        || (hooks.clientGone?.() && typeof err?.status !== 'number'
+          && isAbortLikeError(err) && !isHedgeAbortError(err))) {
         const elapsedMs = Date.now() - startedAt;
         console.log(`[FallbackLoop] client disconnected mid-attempt on ${route.platform}/${route.modelId} — upstream canceled, stopping without benching`);
         // Visibility row (#752): a pure abort used to leave NOTHING in the
@@ -2703,7 +2722,12 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
               outcome = await withModelEgress(route.egress, () => withKeyProxy(route.proxyUrl, () => runWithUpstreamWatch(upstreamWatch, () => hooks.dispatch(route, attempt, { disarmHedge }))));
               retried = true;
             } catch (retryErr: any) {
-              if (isClientAbortError(retryErr)) {
+              // Same client-abort treatment as the main catch, including
+              // the marker-leak backstop (clientGone + abort-like, hedge
+              // excluded): the first failure's bench stands either way.
+              if (isClientAbortError(retryErr)
+                || (hooks.clientGone?.() && typeof retryErr?.status !== 'number'
+                  && isAbortLikeError(retryErr) && !isHedgeAbortError(retryErr))) {
                 const elapsedMs = Date.now() - startedAt;
                 // The first failure's bench stands (booked before the
                 // retry); only the retry's own error goes unbooked.

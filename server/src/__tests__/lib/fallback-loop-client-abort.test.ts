@@ -145,6 +145,87 @@ describe('fallback loop on client abort', () => {
     expect(attempts.map(a => a.outcome)).toEqual(['client_abort']);
   });
 
+  // Classification-leak backstop (2026-12-27): the SOCKS body stream used
+  // to surface Node's bare literal `aborted` when the client hung up,
+  // marker lost, so the attempt logged an error row and benched the route
+  // as a provider timeout. Even if a transport drops the marker again,
+  // clientGone + an abort-like error is the same event: canceled, no bench.
+  it('clientGone + bare `aborted` (marker leaked) is a canceled row, no bench', async () => {
+    const state = newFallbackState();
+    const { route, keyId } = leasedRoute();
+    const dispatch = vi.fn(async () => { throw new Error('aborted'); });
+    const h = hooks(state, {
+      maxRetries: 5,
+      clientGone: () => true,
+      route: () => route,
+      dispatch,
+    });
+
+    await runFallbackLoop(h);
+
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(h.logFailure).not.toHaveBeenCalled();
+    expect(h.onExhausted).not.toHaveBeenCalled();
+    const cooldown = getDb().prepare('SELECT 1 FROM rate_limit_cooldowns WHERE platform = ? AND key_id = ?').get('fake', keyId);
+    expect(cooldown).toBeUndefined();
+    const row = getDb().prepare(
+      'SELECT status, error FROM requests ORDER BY id DESC LIMIT 1',
+    ).get() as any;
+    expect(row.status).toBe('canceled');
+    expect(row.error).toContain('client disconnected');
+  });
+
+  it('clientGone + status-bearing error mentioning "aborted" keeps its bookkeeping', async () => {
+    // An upstream HTTP failure whose body text contains "aborted" is
+    // provider bookkeeping (here a 429 cooldown), not a teardown echo —
+    // the structured status excludes it from the leak backstop.
+    const state = newFallbackState();
+    const { route, keyId } = leasedRoute();
+    const dispatch = vi.fn(async () => {
+      throw Object.assign(new Error('fake API error 429: request aborted by upstream rate limiter'), { status: 429 });
+    });
+    const h = hooks(state, {
+      maxRetries: 1,
+      clientGone: () => true,
+      route: () => route,
+      dispatch,
+    });
+
+    await runFallbackLoop(h);
+
+    expect(h.logFailure).toHaveBeenCalledTimes(1);
+    const cooldown = getDb().prepare('SELECT 1 FROM rate_limit_cooldowns WHERE platform = ? AND key_id = ?').get('fake', keyId);
+    expect(cooldown).toBeDefined();
+    const canceled = getDb().prepare(
+      "SELECT 1 FROM requests WHERE status = 'canceled'",
+    ).get();
+    expect(canceled).toBeUndefined();
+  });
+
+  it('client present + bare `aborted` stays retryable with bench (unchanged)', async () => {
+    const state = newFallbackState();
+    const { route, keyId } = leasedRoute();
+    const dispatch = vi.fn(async () => { throw new Error('aborted'); });
+    const h = hooks(state, {
+      maxRetries: 1,
+      clientGone: () => false,
+      route: () => route,
+      dispatch,
+    });
+
+    await runFallbackLoop(h);
+
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(h.logFailure).toHaveBeenCalledTimes(1);
+    expect(h.onExhausted).toHaveBeenCalledTimes(1);
+    const cooldown = getDb().prepare('SELECT 1 FROM rate_limit_cooldowns WHERE platform = ? AND key_id = ?').get('fake', keyId);
+    expect(cooldown).toBeDefined();
+    const canceled = getDb().prepare(
+      "SELECT 1 FROM requests WHERE status = 'canceled'",
+    ).get();
+    expect(canceled).toBeUndefined();
+  });
+
   it('clientGone still stops the loop before the next attempt after an ordinary failure', async () => {
     // The pre-existing boundary: a NON-abort provider failure that lands after
     // the disconnect is still recorded normally, but the loop must not start
