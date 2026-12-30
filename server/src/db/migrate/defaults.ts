@@ -67,8 +67,10 @@ import * as contextWindowSource from '../migrations/20261217_000001_context_wind
 import * as qualityBench from '../migrations/20261217_000002_quality_bench.js';
 import * as discoveredLastSeen from '../migrations/20261217_000003_discovered_last_seen.js';
 import * as providerDailyCaps from '../migrations/20261222_000001_provider_daily_caps.js';
+import * as routingTiers from '../migrations/20261223_000001_routing_tiers.js';
 import * as removeLogfareProvider from '../migrations/20261224_000001_remove_logfare_provider.js';
 import * as requestMaxTokens from '../migrations/20261225_000001_request_max_tokens.js';
+import * as removeOnomeoProvider from '../migrations/20261227_000001_remove_onomeo_provider.js';
 
 export interface MigrationModule {
   up(db: Db): void;
@@ -147,8 +149,10 @@ export const CONTEXT_WINDOW_SOURCE_FILENAME = '20261217_000001_context_window_so
 export const QUALITY_BENCH_FILENAME = '20261217_000002_quality_bench.ts';
 export const DISCOVERED_LAST_SEEN_FILENAME = '20261217_000003_discovered_last_seen.ts';
 export const PROVIDER_DAILY_CAPS_FILENAME = '20261222_000001_provider_daily_caps.ts';
+export const ROUTING_TIERS_FILENAME = '20261223_000001_routing_tiers.ts';
 export const REMOVE_LOGFARE_PROVIDER_FILENAME = '20261224_000001_remove_logfare_provider.ts';
 export const REQUEST_MAX_TOKENS_FILENAME = '20261225_000001_request_max_tokens.ts';
+export const REMOVE_ONOMEO_PROVIDER_FILENAME = '20261227_000001_remove_onomeo_provider.ts';
 
 export const DEFAULT_MIGRATIONS: readonly DefaultMigration[] = [
   { filename: LEGACY_BASELINE_FILENAME, module: legacyBaseline },
@@ -219,6 +223,8 @@ export const DEFAULT_MIGRATIONS: readonly DefaultMigration[] = [
   { filename: QUALITY_BENCH_FILENAME, module: qualityBench },
   { filename: DISCOVERED_LAST_SEEN_FILENAME, module: discoveredLastSeen },
   { filename: PROVIDER_DAILY_CAPS_FILENAME, module: providerDailyCaps },
+  { filename: ROUTING_TIERS_FILENAME, module: routingTiers },
   { filename: REMOVE_LOGFARE_PROVIDER_FILENAME, module: removeLogfareProvider },
   { filename: REQUEST_MAX_TOKENS_FILENAME, module: requestMaxTokens },
+  { filename: REMOVE_ONOMEO_PROVIDER_FILENAME, module: removeOnomeoProvider },
 ];

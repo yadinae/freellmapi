@@ -1568,5 +1568,18 @@
     "latestRun": "最近一次运行",
     "passed": "通过",
     "allFailStreak": "连续两轮全部任务失败——请先检查再信任该模型。"
+  },
+  "tiers": {
+    "title": "优先级层",
+    "description": "为这条链中的模型分组设置可选的严格顺序。未配置层级时，路由行为与现在相同。",
+    "count": "{count} 个层级",
+    "add": "添加层级",
+    "defaultName": "层级 {n}",
+    "namePlaceholder": "层级名称",
+    "nameRequired": "每个层级都需要名称。",
+    "untieredHint": "层级之后：其他 {count} 个模型，按路由策略排序。",
+    "delete": "删除层级",
+    "saveFailed": "无法保存层级。",
+    "loadFailed": "无法加载层级。"
   }
 }

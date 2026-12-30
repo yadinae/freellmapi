@@ -1568,5 +1568,18 @@
     "latestRun": "Latest run",
     "passed": "Passed",
     "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
+  "tiers": {
+    "title": "Рівні пріоритету",
+    "description": "Необов’язковий суворий порядок груп моделей у цьому ланцюжку. Без рівнів маршрутизація працює як зараз.",
+    "count": "Рівнів: {count}",
+    "add": "Додати рівень",
+    "defaultName": "Рівень {n}",
+    "namePlaceholder": "Назва рівня",
+    "nameRequired": "Кожен рівень повинен мати назву.",
+    "untieredHint": "Після рівнів: інші моделі ({count}), порядок задає стратегія маршрутизації.",
+    "delete": "Видалити рівень",
+    "saveFailed": "Не вдалося зберегти рівні.",
+    "loadFailed": "Не вдалося завантажити рівні."
   }
 }

@@ -92,7 +92,7 @@ curl http://localhost:3001/v1/chat/completions \
   }'
 ```
 
-An unknown profile name returns a clear `400` rather than silently falling back. Profiles are named fallback chains (see [Features](../../../README.md#features)) — create and switch them from the dashboard; whichever is active is what plain `auto` uses.
+An unknown profile name returns a clear `400` rather than silently falling back. A profile named after a strategy above wins over it: with a profile called `reliable`, `auto:reliable` uses that profile. Profiles are named fallback chains (see [Features](../../../README.md#features)) — create and switch them from the dashboard; whichever is active is what plain `auto` uses.
 
 ## Model listing
 
@@ -436,6 +436,11 @@ curl http://localhost:3001/v1/embeddings \
 | `llama-nemotron-embed-vl-1b-v2` | 2048 | NVIDIA → OpenRouter |
 | `embeddinggemma-300m` | 768 | Cloudflare |
 
+The synced catalog adds more models and providers to this list. Two of them reuse a key you may already have for chat:
+
+- **Mistral**: `mistral-embed` (1024) and `codestral-embed` (1536). `codestral-embed` also accepts `dimensions`, for example `"dimensions": 512`; `mistral-embed` has one size.
+- **OVH AI Endpoints**: `bge-m3` (1024), `Qwen3-Embedding-8B` (4096) and `bge-multilingual-gemma2` (3584), each in its native size only. Add an OVH key for regular use: without one, OVH answered one embedding call per model and calendar year for an IP address, then `429` (checked 28 December 2026).
+
 `input_type` is optional. Asymmetric models (NVIDIA NeMo Retriever, a custom endpoint registered with an input type) embed queries and documents in different spaces: send `"input_type": "passage"` when you index documents and `"query"` when you search. `search_query` maps to `query`; `document` and `search_document` map to `passage`. Other values are ignored, and symmetric models never receive the field. Without it, NVIDIA gets `query` and a custom endpoint gets its stored value.
 
 The default family, per-provider toggles, and priorities live on the dashboard's **Models → Embeddings** page. Pick your family once and stick with it for a given vector store — that's the whole point of the family model.
@@ -577,7 +582,7 @@ proxy key may call this route; client-profile keys and URL tokens get `403`.
 
 ## Backups API
 
-`GET /api/backups` lists the database snapshots the gateway has taken (scheduled or manual via `POST /api/backups`). Each backup is a plain SQL dump; the stored provider keys in it stay encrypted under `ENCRYPTION_KEY`. Its header carries a **sha256 key fingerprint** — `restore` refuses a dump written under a different `ENCRYPTION_KEY` (reports `backup: <fingerprint>; server: <fingerprint>`). The on-disk layout is versioned with `DUMP_FORMAT = 1`; a dump of a different format, a different schema version or a different key is rejected with `409`.
+`GET /api/backups` lists the database snapshots the gateway has taken (scheduled or manual via `POST /api/backups`). Each backup is a plain SQL dump; the stored provider keys in it stay encrypted under `ENCRYPTION_KEY`. Its header carries a **sha256 key fingerprint** — `restore` refuses a dump written under a different `ENCRYPTION_KEY` (reports `backup: <fingerprint>; server: <fingerprint>`). The on-disk layout is versioned with `DUMP_FORMAT = 1`; a dump of a different format or a different key is rejected with `409`. A dump from an earlier release is brought up to date before it is restored: it is loaded into a temporary database next to the dumps, the migrations released since then run on it, and the result replaces the live rows. A dump from a newer release is rejected with `409`.
 
 ```json
 {
@@ -603,7 +608,7 @@ Endpoints (all behind `requireAuth`):
 | `GET` | `/api/backups` | Paginated listing (`?page=&pageSize=`, max 200) |
 | `POST` | `/api/backups` | Create now; optional `tables` whitelist (≤ 500 names) |
 | `GET` | `/api/backups/:id/download` | Download the SQL dump |
-| `POST` | `/api/backups/:id/restore` | Restore into the live DB (refuses mismatched key / format / schema) |
+| `POST` | `/api/backups/:id/restore` | Restore into the live DB (refuses a mismatched key or format, or a dump from a newer release) |
 | `DELETE` | `/api/backups/:id` | Delete one backup |
 | `GET` | `/api/backups/tables` | Tables a dump may contain |
 | `GET` / `PUT` | `/api/backups/schedule` | Read / write the backup schedule (HH:mm, interval days, path) |

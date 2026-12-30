@@ -1568,5 +1568,18 @@
     "latestRun": "Latest run",
     "passed": "Passed",
     "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
+  "tiers": {
+    "title": "Уровни приоритета",
+    "description": "Необязательный строгий порядок для групп моделей в этой цепочке. Без уровней маршрутизация работает как раньше.",
+    "count": "Уровней: {count}",
+    "add": "Добавить уровень",
+    "defaultName": "Уровень {n}",
+    "namePlaceholder": "Название уровня",
+    "nameRequired": "У каждого уровня должно быть название.",
+    "untieredHint": "После уровней: другие модели ({count}), порядок задаёт стратегия маршрутизации.",
+    "delete": "Удалить уровень",
+    "saveFailed": "Не удалось сохранить уровни.",
+    "loadFailed": "Не удалось загрузить уровни."
   }
 }

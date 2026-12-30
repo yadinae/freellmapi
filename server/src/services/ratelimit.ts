@@ -4,7 +4,7 @@ import { getDb, getSetting, setSetting } from '../db/index.js';
 import { isLoopbackOrPrivateUrl } from '../lib/url-guard.js';
 import { parseModelScope, scopeAllows } from '../lib/model-scope.js';
 import { providerTimeoutMs } from '../lib/provider-timeout.js';
-import { INPUT_TOKEN_CAP, isBodySizeLimitMessage } from '../lib/error-classify.js';
+import { INPUT_TOKEN_CAP, isAccountRefusalError, isBodySizeLimitMessage } from '../lib/error-classify.js';
 
 interface Window {
   timestamps: number[];
@@ -896,6 +896,8 @@ const DEFAULT_PROVIDER_DAILY_REQUEST_CAPS: Record<string, number> = {
   // ≈ 125 requests/day. 100 leaves margin for validation probes and for drift
   // between our ledger and the provider's own daily boundary (#581).
   modelscope: 100,
+  // The international site publishes the same credits and prices (2026-12-27).
+  modelscopeintl: 100,
   // Requesty's free tier is 200 requests/day per account, shared by every free
   // model (requesty.ai/free-models, no card). The catalog rows each carry
   // rpd 200, so without this gate the router could spend 200 per model. 180
@@ -1767,6 +1769,42 @@ export function getCooldownSource(platform: string, modelId: string, keyId: numb
   }) ?? null;
 }
 
+// How far around the start of a bench its request-log row is looked for. The row
+// is written just before the bench, in the same tick; created_at has whole
+// seconds, and a slow disk may put a moment between the two.
+const REFUSAL_LOG_BEFORE_MS = 10_000;
+const REFUSAL_LOG_AFTER_MS = 1_000;
+
+/**
+ * The provider's own words when an active bench stands for a refused account or
+ * plan (#2706), else null. No request is sent while the bench lasts, so the
+ * reason comes from the request-log row of the failure that set it: that row is
+ * persisted like the bench is, and already redacted. When the row is gone
+ * (pruned), the bench reads as an ordinary cooldown.
+ */
+export function getAccountRefusal(platform: string, modelId: string, keyId: number, now = Date.now()): string | null {
+  return withDb(db => {
+    const bench = db.prepare(`
+      SELECT set_at_ms FROM rate_limit_cooldowns
+       WHERE platform = ? AND model_id = ? AND key_id = ? AND expires_at_ms > ? AND source = 'tier'
+    `).get(platform, modelId, keyId, now) as { set_at_ms: number | null } | undefined;
+    if (bench?.set_at_ms == null) return null;
+    const logTime = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+    // The unary + keeps SQLite on the created_at index: the window is a few
+    // rows, a key's or a platform's whole history is not.
+    const rows = db.prepare(`
+      SELECT error FROM requests
+       WHERE created_at BETWEEN ? AND ?
+         AND +platform = ? AND model_id = ? AND +key_id = ? AND status = 'error'
+       ORDER BY id DESC
+    `).all(
+      logTime(bench.set_at_ms - REFUSAL_LOG_BEFORE_MS), logTime(bench.set_at_ms + REFUSAL_LOG_AFTER_MS),
+      platform, modelId, keyId,
+    ) as { error: string | null }[];
+    return rows.find(row => isAccountRefusalError({ status: 403, message: row.error }))?.error ?? null;
+  }) ?? null;
+}
+
 export interface ActiveCooldown {
   source: CooldownSource;
   platform: string;
@@ -2040,6 +2078,43 @@ export function getPausedKeysSummary(
   }) ?? { pausedKeyCount: 0, soonestResumeAtMs: null, allReturnSameMinute: true };
 }
 
+/** One model on one key: the unit a cooldown applies to. */
+export interface PausedRoute {
+  platform: string;
+  modelId: string;
+  keyId: number;
+}
+
+/**
+ * The same summary as getPausedKeysSummary, for the routes ONE request could
+ * have used. The global count includes keys that cannot serve the request (a
+ * text-only provider on an image request), and their return time told the client
+ * to retry long before anything useful was back (#2653). Routes that are not on
+ * a cooldown, or are benched for a website check-in, are ignored, and so are
+ * refused accounts (#2706): the end of that bench brings nothing back.
+ */
+export function summarizePausedRoutes(routes: readonly PausedRoute[], now = Date.now()): PausedKeysSummary {
+  const soonestByKey = new Map<number, number>();
+  for (const { platform, modelId, keyId } of routes) {
+    const expiry = persistedCooldownExpiry(platform, modelId, keyId)
+      ?? cooldowns.get(`${platform}:${modelId}:${keyId}:cooldown`);
+    if (!expiry || expiry <= now) continue;
+    const known = soonestByKey.get(keyId);
+    if (known !== undefined && known <= expiry) continue;
+    if (getCooldownSource(platform, modelId, keyId) === 'checkin') continue;
+    if (getAccountRefusal(platform, modelId, keyId, now) !== null) continue;
+    soonestByKey.set(keyId, expiry);
+  }
+  const returns = [...soonestByKey.values()];
+  const soonest = returns.length > 0 ? Math.min(...returns) : null;
+  return {
+    pausedKeyCount: returns.length,
+    soonestResumeAtMs: soonest,
+    allReturnSameMinute: soonest === null
+      || Math.floor(soonest / 60_000) === Math.floor(Math.max(...returns) / 60_000),
+  };
+}
+
 export function getRateLimitStatus(
   platform: string,
   modelId: string,
@@ -2167,6 +2242,14 @@ const CONTEXT_WINDOW_PATTERNS: RegExp[] = [
   // A relay's free tier (#2520): "too long for a free model (limit 8000 input
   // tokens)". Never followed by "per minute": that is a throughput limit.
   INPUT_TOKEN_CAP,
+  // Cerebras: "Current length is 70000 while limit is 65536"
+  /current length is [\d,]+ while limit is ([\d,]+)/i,
+  // vLLM: "The decoder prompt (length 40000) is longer than the maximum model
+  // length of 32768", or "the model's context length is only 202752 tokens"
+  /longer than the maximum model length of ([\d,]+)/i,
+  /context length is only ([\d,]+)/i,
+  // LM Studio: "loaded with context length of only 4096 tokens"
+  /context length of only ([\d,]+)/i,
 ];
 // A window below this is almost certainly a misread, and a wrong low value
 // would size the model out of nearly every request until the next catalog sync.
@@ -2189,6 +2272,11 @@ const UNKNOWN_WINDOW_FRACTION = 0.9;
 // So does a bare 429 / "Too Many Requests" text when the status is lost
 // (OpenLLM pilot: a 429 must never become a window via the 0.9x fallback).
 const THROUGHPUT_REJECTION = /per (minute|day)|\btp[md]\b|rate.?limit|too many requests|\b429\b/i;
+// "Please reduce the length of the messages or completion" (Groq): prompt plus
+// max_tokens was refused, and the caller's size counts at most
+// OUTPUT_RESERVE_CAP of max_tokens. Without a named limit, the size of the
+// prompt says nothing about the window.
+const COMPLETION_COUNTED = /\bcompletion\b|\bmax_(?:completion_|output_|new_)?tokens\b/i;
 
 /**
  * Shared throughput gate: true when the message is about a rate or
@@ -2204,7 +2292,7 @@ export function isThroughputRejection(message: string | undefined | null): boole
 
 export function windowFromRefusedSize(message: string | undefined | null, requestTokens: number | undefined): number | null {
   if (requestTokens == null || !Number.isFinite(requestTokens)) return null;
-  if (isThroughputRejection(message)) return null;
+  if (isThroughputRejection(message) || (message && COMPLETION_COUNTED.test(message))) return null;
   // A byte cap on the HTTP body ("Request body exceeds 512KB") is the relay's
   // limit, not the model's: the model never read the prompt (#2489).
   if (isBodySizeLimitMessage(message)) return null;
@@ -2244,7 +2332,7 @@ export function parseProviderContextWindow(message: string | undefined | null): 
  * elsewhere instead of being re-shipped to it. Throughput rejections (Groq's
  * per-minute "Request too large ... TPM") are a tpm_limit, not a window, and
  * are left to learnLimitFromError. A byte cap on the request body teaches no
- * window either (#2489).
+ * window either (#2489), nor does a refusal that counts the completion too.
  */
 export function learnContextWindowFromError(
   modelDbId: number,

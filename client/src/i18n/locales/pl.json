@@ -1568,5 +1568,18 @@
     "latestRun": "Latest run",
     "passed": "Passed",
     "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
+  "tiers": {
+    "title": "Poziomy priorytetu",
+    "description": "Opcjonalna ścisła kolejność grup modeli w tym łańcuchu. Bez poziomów routing działa tak jak dotąd.",
+    "count": "Poziomy: {count}",
+    "add": "Dodaj poziom",
+    "defaultName": "Poziom {n}",
+    "namePlaceholder": "Nazwa poziomu",
+    "nameRequired": "Każdy poziom musi mieć nazwę.",
+    "untieredHint": "Po poziomach: pozostałe modele ({count}) w kolejności strategii routingu.",
+    "delete": "Usuń poziom",
+    "saveFailed": "Nie udało się zapisać poziomów.",
+    "loadFailed": "Nie udało się wczytać poziomów."
   }
 }

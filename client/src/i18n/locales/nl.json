@@ -1568,5 +1568,18 @@
     "latestRun": "Latest run",
     "passed": "Passed",
     "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
+  "tiers": {
+    "title": "Prioriteitsniveaus",
+    "description": "Optionele strikte volgorde voor groepen modellen in deze keten. Zonder niveaus werkt de routing zoals nu.",
+    "count": "{count} niveaus",
+    "add": "Niveau toevoegen",
+    "defaultName": "Niveau {n}",
+    "namePlaceholder": "Naam van niveau",
+    "nameRequired": "Elk niveau heeft een naam nodig.",
+    "untieredHint": "Na de niveaus: {count} andere modellen, gerangschikt volgens de routingstrategie.",
+    "delete": "Niveau verwijderen",
+    "saveFailed": "Kan de niveaus niet opslaan.",
+    "loadFailed": "Kan de niveaus niet laden."
   }
 }

@@ -1568,5 +1568,18 @@
     "latestRun": "Latest run",
     "passed": "Passed",
     "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
+  "tiers": {
+    "title": "Camadas de prioridade",
+    "description": "Ordem estrita opcional para grupos de modelos nesta cadeia. Sem camadas, o roteamento funciona como hoje.",
+    "count": "{count} camadas",
+    "add": "Adicionar camada",
+    "defaultName": "Camada {n}",
+    "namePlaceholder": "Nome da camada",
+    "nameRequired": "Cada camada precisa de um nome.",
+    "untieredHint": "Depois dos níveis: {count} outros modelos, ordenados pela estratégia de roteamento.",
+    "delete": "Excluir camada",
+    "saveFailed": "Não foi possível salvar as camadas.",
+    "loadFailed": "Não foi possível carregar as camadas."
   }
 }

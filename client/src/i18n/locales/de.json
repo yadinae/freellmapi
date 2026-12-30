@@ -1568,5 +1568,18 @@
     "latestRun": "Latest run",
     "passed": "Passed",
     "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
+  "tiers": {
+    "title": "Prioritätsstufen",
+    "description": "Optionale feste Reihenfolge für Modellgruppen in dieser Kette. Ohne Stufen verhält sich das Routing wie bisher.",
+    "count": "{count} Stufen",
+    "add": "Stufe hinzufügen",
+    "defaultName": "Stufe {n}",
+    "namePlaceholder": "Stufenname",
+    "nameRequired": "Jede Stufe braucht einen Namen.",
+    "untieredHint": "Nach den Stufen: {count} weitere Modelle, sortiert nach der Routing-Strategie.",
+    "delete": "Stufe löschen",
+    "saveFailed": "Die Stufen konnten nicht gespeichert werden.",
+    "loadFailed": "Die Stufen konnten nicht geladen werden."
   }
 }

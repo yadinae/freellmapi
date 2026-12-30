@@ -1568,5 +1568,18 @@
     "latestRun": "Latest run",
     "passed": "Passed",
     "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
+  "tiers": {
+    "title": "優先度ティア",
+    "description": "このチェーン内のモデルグループに任意の厳密な順序を設定します。ティアがなければルーティングは従来どおりです。",
+    "count": "{count} ティア",
+    "add": "ティアを追加",
+    "defaultName": "ティア {n}",
+    "namePlaceholder": "ティア名",
+    "nameRequired": "すべてのティアに名前が必要です。",
+    "untieredHint": "ティアの後: その他 {count} 件のモデル（ルーティング戦略の順）。",
+    "delete": "ティアを削除",
+    "saveFailed": "ティアを保存できませんでした。",
+    "loadFailed": "ティアを読み込めませんでした。"
   }
 }

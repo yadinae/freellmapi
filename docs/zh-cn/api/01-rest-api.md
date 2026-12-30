@@ -92,7 +92,7 @@ curl http://localhost:3001/v1/chat/completions \
   }'
 ```
 
-配置档名写错会返回一个明确的 `400`，而不是悄悄退回默认行为。配置档就是具名的回退链（见 [功能](../../../README.zh-cn.md#功能)），在仪表盘里创建和切换；当前生效的那条就是单写 `auto` 会用的。
+配置档名写错会返回一个明确的 `400`，而不是悄悄退回默认行为。配置档与上面的策略同名时，配置档优先：如果有一个叫 `reliable` 的配置档，`auto:reliable` 走的就是它。配置档就是具名的回退链（见 [功能](../../../README.zh-cn.md#功能)），在仪表盘里创建和切换；当前生效的那条就是单写 `auto` 会用的。
 
 ## 模型列表
 
@@ -410,6 +410,11 @@ curl http://localhost:3001/v1/embeddings \
 | `llama-nemotron-embed-vl-1b-v2` | 2048 | NVIDIA → OpenRouter |
 | `embeddinggemma-300m` | 768 | Cloudflare |
 
+同步的目录会为这份列表增加更多模型和提供方，其中两家可以直接使用你已有的聊天密钥：
+
+- **Mistral**：`mistral-embed`（1024）和 `codestral-embed`（1536）。`codestral-embed` 还接受 `dimensions`，例如 `"dimensions": 512`；`mistral-embed` 只有一种尺寸。
+- **OVH AI Endpoints**：`bge-m3`（1024）、`Qwen3-Embedding-8B`（4096）和 `bge-multilingual-gemma2`（3584），都只提供原生尺寸。经常使用请添加 OVH 密钥：没有密钥时，OVH 对同一 IP 地址每个模型每个自然年只响应一次嵌入调用，之后返回 `429`（2026 年 12 月 28 日核实）。
+
 `input_type` 是可选字段。非对称模型（NVIDIA NeMo Retriever，以及注册时设置了 input type 的自定义端点）把查询和文档嵌入到不同的空间：索引文档时发送 `"input_type": "passage"`，搜索时发送 `"query"`。`search_query` 会映射为 `query`，`document` 和 `search_document` 会映射为 `passage`。其他值会被忽略，对称模型永远收不到这个字段。不发送时，NVIDIA 使用 `query`，自定义端点使用注册时保存的值。
 
 默认系列、各提供方的开关和优先级都在仪表盘的 **模型 → 嵌入** 页。为某个向量库选定一个系列之后就别再换了，这正是「系列」这个设计存在的意义。
@@ -539,7 +544,7 @@ curl http://localhost:3001/v1/usage -H "Authorization: Bearer $FREELLMAPI_KEY"
 
 ## 备份 API
 
-`GET /api/backups` 列出网关生成的数据库快照（定时生成，或通过 `POST /api/backups` 手动生成）。每个备份都是一份普通的 SQL 转储；其中保存的提供方密钥仍以 `ENCRYPTION_KEY` 加密。转储头部带有一个 **sha256 密钥指纹**：`restore` 会拒绝在另一个 `ENCRYPTION_KEY` 下写出的转储（报告 `backup: <fingerprint>; server: <fingerprint>`）。磁盘上的布局以 `DUMP_FORMAT = 1` 标记版本；格式不同、schema 版本不同或密钥不同的转储会以 `409` 拒绝。
+`GET /api/backups` 列出网关生成的数据库快照（定时生成，或通过 `POST /api/backups` 手动生成）。每个备份都是一份普通的 SQL 转储；其中保存的提供方密钥仍以 `ENCRYPTION_KEY` 加密。转储头部带有一个 **sha256 密钥指纹**：`restore` 会拒绝在另一个 `ENCRYPTION_KEY` 下写出的转储（报告 `backup: <fingerprint>; server: <fingerprint>`）。磁盘上的布局以 `DUMP_FORMAT = 1` 标记版本；格式不同或密钥不同的转储会以 `409` 拒绝。来自较早版本的转储会先升级再恢复：先载入转储旁边的一个临时数据库，运行此后发布的迁移，再用结果替换当前数据。来自更新版本的转储会以 `409` 拒绝。
 
 ```json
 {
@@ -565,7 +570,7 @@ curl http://localhost:3001/v1/usage -H "Authorization: Bearer $FREELLMAPI_KEY"
 | `GET` | `/api/backups` | 分页列表（`?page=&pageSize=`，最大 200） |
 | `POST` | `/api/backups` | 立即创建；可选的 `tables` 白名单（≤ 500 个表名） |
 | `GET` | `/api/backups/:id/download` | 下载 SQL 转储 |
-| `POST` | `/api/backups/:id/restore` | 恢复到正在使用的数据库（密钥、格式或 schema 不匹配时拒绝） |
+| `POST` | `/api/backups/:id/restore` | 恢复到正在使用的数据库（密钥或格式不匹配，或转储来自更新版本时拒绝） |
 | `DELETE` | `/api/backups/:id` | 删除一个备份 |
 | `GET` | `/api/backups/tables` | 转储可以包含的表 |
 | `GET` / `PUT` | `/api/backups/schedule` | 读取 / 写入备份计划（HH:mm、间隔天数、路径） |

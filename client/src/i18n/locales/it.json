@@ -1568,5 +1568,18 @@
     "latestRun": "Latest run",
     "passed": "Passed",
     "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
+  "tiers": {
+    "title": "Livelli di priorità",
+    "description": "Ordine rigido facoltativo per gruppi di modelli in questa catena. Senza livelli, il routing funziona come oggi.",
+    "count": "{count} livelli",
+    "add": "Aggiungi livello",
+    "defaultName": "Livello {n}",
+    "namePlaceholder": "Nome del livello",
+    "nameRequired": "Ogni livello deve avere un nome.",
+    "untieredHint": "Dopo i livelli: altri {count} modelli, ordinati dalla strategia di routing.",
+    "delete": "Elimina livello",
+    "saveFailed": "Impossibile salvare i livelli.",
+    "loadFailed": "Impossibile caricare i livelli."
   }
 }

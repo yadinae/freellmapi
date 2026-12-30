@@ -71,8 +71,10 @@ const CONTEXT_WINDOW_SOURCE_FILENAME = '20261217_000001_context_window_source.ts
 const QUALITY_BENCH_FILENAME = '20261217_000002_quality_bench.ts';
 const DISCOVERED_LAST_SEEN_FILENAME = '20261217_000003_discovered_last_seen.ts';
 const PROVIDER_DAILY_CAPS_FILENAME = '20261222_000001_provider_daily_caps.ts';
+const ROUTING_TIERS_FILENAME = '20261223_000001_routing_tiers.ts';
 const REMOVE_LOGFARE_PROVIDER_FILENAME = '20261224_000001_remove_logfare_provider.ts';
 const REQUEST_MAX_TOKENS_FILENAME = '20261225_000001_request_max_tokens.ts';
+const REMOVE_ONOMEO_PROVIDER_FILENAME = '20261227_000001_remove_onomeo_provider.ts';
 
 interface SchemaRow {
   type: string;
@@ -191,8 +193,10 @@ describe('migration round trip', () => {
         QUALITY_BENCH_FILENAME,
         DISCOVERED_LAST_SEEN_FILENAME,
         PROVIDER_DAILY_CAPS_FILENAME,
+        ROUTING_TIERS_FILENAME,
         REMOVE_LOGFARE_PROVIDER_FILENAME,
         REQUEST_MAX_TOKENS_FILENAME,
+        REMOVE_ONOMEO_PROVIDER_FILENAME,
       ]);
     } finally {
       db.close();

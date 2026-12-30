@@ -5,6 +5,7 @@ import { getDb } from '../db/index.js';
 import { endpoints, megaRankId, parseMegaRanks } from '../providers/daily-gateways.js';
 import { PineconeError, pineconeRerank } from '../providers/pinecone.js';
 import { isToolcallDecision } from '../lib/specialist-ids.js';
+import { NAGAAI_BASE_URL } from '../providers/nagaai.js';
 import { BEATAPI_BASE_URL } from '../providers/beatapi.js';
 import { APINEX_BASE_URL } from '../providers/apinex.js';
 import { BLOCKRUN_BASE_URL } from '../providers/blockrun.js';
@@ -292,7 +293,7 @@ function cloudflareKey(key: string): { accountId: string; token: string } {
 
 // The provider selects a tool. Never execute it, or invent probabilities that
 // the model did not report. Other question shapes belong to System One routes.
-function toolcallAdapter(platform: 'kilo' | 'openrouter'): Adapter {
+function toolcallAdapter(platform: 'kilo' | 'openrouter' | 'nagaai'): Adapter {
   return async (cred, model, body, signal) => {
     const entries = Object.entries(body.questions);
     if (!isToolcallDecision(platform,model) || typeof body.state !== 'string' || entries.length !== 1)
@@ -306,8 +307,9 @@ function toolcallAdapter(platform: 'kilo' | 'openrouter'): Adapter {
     const choices=options.map(([label,description],i)=>({label,name:'option_'+i,description:description ? label+': '+description : label}));
     const tools=choices.map(c=>({type:'function',function:{name:c.name,description:c.description,parameters:{type:'object',properties:{},additionalProperties:false}}}));
     const or=platform==='openrouter';
-    const j=await upstream(or?'https://openrouter.ai/api/v1/chat/completions':'https://api.kilo.ai/api/gateway/v1/chat/completions',platform,{
-      method:'POST',redirect:'error',headers:{'Content-Type':'application/json',...(or?{Authorization:'Bearer '+cred.key}:{})},
+    const endpoint = or ? 'https://openrouter.ai/api/v1' : platform === 'nagaai' ? NAGAAI_BASE_URL : 'https://api.kilo.ai/api/gateway/v1';
+    const j=await upstream(endpoint+'/chat/completions',platform,{
+      method:'POST',redirect:'error',headers:{'Content-Type':'application/json',...(platform !== 'kilo'?{Authorization:'Bearer '+cred.key}:{})},
       body:JSON.stringify({model,tools,tool_choice:'required',messages:[{role:'user',content:q.instructions+'\n'+body.state}],...(or?{provider:{max_price:{prompt:0,completion:0}}}:{})}),
     },signal) as {model?:string;error?:unknown;choices?:{message?:{tool_calls?:{type?:string;function?:{name?:string;arguments?:string}}[]}}[];usage?:{cost?:number;prompt_tokens?:number;completion_tokens?:number}};
     const calls=j.choices?.[0]?.message?.tool_calls,call=calls?.[0],selected=choices.find(c=>c.name===call?.function?.name);
@@ -329,8 +331,30 @@ function sentimentQuestion(body: DecisionRequest, name: string) {
   return { id, labels, text: body.state };
 }
 
+const EH_MODERATION = 'omni-moderation-2024-09-26';
+const isModeration = (row: DecisionModelRow) => row.platform === 'electronhub' && row.model_id === EH_MODERATION;
+
 const ADAPTERS: Record<string, Adapter> = {
   electronhub: async (cred, model, body, signal) => {
+    if (model === EH_MODERATION) {
+      const entries = Object.entries(body.questions);
+      const [id, question] = entries[0] ?? [];
+      const criteria = question?.criteria;
+      if (typeof body.state !== 'string' || !body.state.trim() || !id || entries.length !== 1 ||
+          question?.type !== 'choice' || question.instructions !== 'Moderate text' ||
+          !criteria || typeof criteria !== 'object' || Array.isArray(criteria) ||
+          Object.keys(criteria).length !== 2 || !Object.entries(criteria).every(([k,v]) => ['flagged', 'unflagged'].includes(k) && v === null)) {
+        throw new DecisionError('Send text and one "Moderate text" choice with flagged and unflagged set to null', 400);
+      }
+      const result = await upstream(`${ELECTRONHUB_BASE_URL}/moderations`, 'electronhub', {
+        method: 'POST', redirect: 'error',
+        headers: { Authorization: `Bearer ${cred.key}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, input: body.state }),
+      }, signal) as { error?: unknown; model?: string; results?: {flagged?: boolean}[] };
+      if (result?.error || result?.model !== model || !Array.isArray(result.results) || result.results.length !== 1 ||
+          typeof result.results[0]?.flagged !== 'boolean') throw new DecisionError('Invalid ElectronHub moderation response', 502);
+      return { answers: { [id]: { type: 'choice', choice: result.results[0].flagged ? 'flagged' : 'unflagged' } }, usage: usageOf(null) };
+    }
     if (model !== 'jev') throw new DecisionError('Unsupported ElectronHub decision model', 400);
     const json = await upstream(`${ELECTRONHUB_BASE_URL}/decisions`, 'electronhub', {
       method: 'POST', redirect: 'error',
@@ -445,6 +469,7 @@ const ADAPTERS: Record<string, Adapter> = {
     }
   },
   kilo: toolcallAdapter('kilo'),
+  nagaai: toolcallAdapter('nagaai'),
   nutrient: async (cred, modelId, body, signal) => {
     if (!['nutrient-document-decision','nutrient-systemone'].includes(modelId)) throw new DecisionError('Unsupported Nutrient decision model', 400);
     const json = await upstream('https://api.nutrient.io/ai/v1/systemone', 'nutrient', {
@@ -977,7 +1002,7 @@ function hasUsableKey(platform: string): boolean {
  *  any key of platform 'custom', so it checks that key specifically. */
 export function decisionsAvailable(): boolean {
   return allDecisionRows().some(r => {
-    if (r.enabled !== 1 || r.platform === 'nyckel' || r.platform === 'apiverve' || r.platform === 'pinecone' || isClairic(r.model_id) || !ADAPTERS[r.platform]) return false;
+    if (r.enabled !== 1 || r.platform === 'nagaai' || isModeration(r) || r.platform === 'nyckel' || r.platform === 'apiverve' || r.platform === 'pinecone' || isClairic(r.model_id) || !ADAPTERS[r.platform]) return false;
     if (r.platform === 'custom') {
       if (r.key_id == null) return false;
       return !!getDb()
@@ -1079,7 +1104,7 @@ function decisionChain(model: string | undefined, skipPlatforms?: ReadonlySet<st
     if (!pinned) throw new DecisionError('Decision model is unavailable or turned off', 400);
     return [pinned];
   }
-  if (!model || model === 'auto') return enabled.filter(r => r.platform !== 'nyckel' && r.platform !== 'apiverve' && r.platform !== 'meganova' && r.platform !== 'pinecone' && !skipPlatforms?.has(r.platform));
+  if (!model || model === 'auto') return enabled.filter(r => r.platform !== 'nagaai' && !isModeration(r) && r.platform !== 'nyckel' && r.platform !== 'apiverve' && r.platform !== 'meganova' && r.platform !== 'pinecone' && !skipPlatforms?.has(r.platform));
   const pinned = enabled.filter(r => r.model_id === model);
   if (pinned.length === 0) {
     const known = allDecisionRows().some(r => r.model_id === model);

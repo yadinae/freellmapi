@@ -495,6 +495,8 @@ export const platformColors: Record<string, string> = {
   typecast:    '#6b46c1',
   cartesia:    '#1c6b4a',
   silvr:       '#64748b',
+  stackbilt:   '#136f63',
+  toshiv:      '#ea580c',
   replicavox:  '#0d9488',
   freetts:     '#6366f1',
   voidai: '#5e58bd',
@@ -548,6 +550,7 @@ export const platformColors: Record<string, string> = {
   llmkiwi:     '#7cb518',
   tokenreply:  '#5b5bd6',
   modelscope:  '#624aff',
+  modelscopeintl: '#8b5cf6',
   aihorde:     '#dc2626',
   qianfan:     '#2932e1',
   volcengine:  '#00b8d9',
@@ -567,7 +570,6 @@ export const platformColors: Record<string, string> = {
   serpapi:     '#4f63d2',
   beatapi:     '#8b5cf6',
   apinex:      '#06b6d4',
-  onomeo:      '#f97316',
   iteracompute:'#f59e0b',
 }
 

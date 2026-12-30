@@ -1568,5 +1568,18 @@
     "latestRun": "Latest run",
     "passed": "Passed",
     "allFailStreak": "Failed every task 2 runs in a row — review before trusting this model."
+  },
+  "tiers": {
+    "title": "प्राथमिकता स्तर",
+    "description": "इस चेन में मॉडल समूहों के लिए वैकल्पिक सख्त क्रम। स्तरों के बिना रूटिंग पहले जैसी रहती है।",
+    "count": "{count} स्तर",
+    "add": "स्तर जोड़ें",
+    "defaultName": "स्तर {n}",
+    "namePlaceholder": "स्तर का नाम",
+    "nameRequired": "हर स्तर का नाम होना चाहिए।",
+    "untieredHint": "स्तरों के बाद: {count} अन्य मॉडल, रूटिंग रणनीति के क्रम में।",
+    "delete": "स्तर हटाएँ",
+    "saveFailed": "स्तर सहेजे नहीं जा सके।",
+    "loadFailed": "स्तर लोड नहीं हो सके।"
   }
 }

@@ -45,7 +45,7 @@ import { availableKeylessProviders, dismissAvailableKeylessProviders, enableAvai
 
 export const keysRouter = Router();
 
-// Providers whose free signup/key creation is unavailable keep their adapter
+// Providers without a usable no-card free tier keep their adapter
 // and catalog models so existing keys continue working. The setup
 // checklist stops suggesting them to anyone who has no key yet; the dashboard
 // pickers hide them through `hidden` in client/src/components/keys/shared.tsx.
@@ -55,7 +55,9 @@ export const keysRouter = Router();
 // public site/models endpoint does not establish that key creation works.
 // AINative Studio: no free tier — its pricing page lists paid plans only
 // (#2019). Existing keys keep working.
-const UNLISTED_PLATFORMS = new Set<string>(['aclide', 'waterfall', 'ainative']);
+// Aion Labs requires card verification to activate the free tier (#2702). Sail
+// needs a payment method and Experiential Labs a $1 card check.
+const UNLISTED_PLATFORMS = new Set<string>(['aclide', 'waterfall', 'ainative', 'aion', 'sail', 'experiential']);
 
 // Active providers — must match providers/index.ts registrations + shared/types.ts Platform.
 // Moonshot and MiniMax direct integrations were dropped in V4. HuggingFace
@@ -100,6 +102,8 @@ const PLATFORMS = [
   'cartesia',
   'silvr',
   'freetts',
+  'toshiv',
+  'stackbilt',
   'replicavox',
   'freeinference',
   'meganova',
@@ -110,7 +114,6 @@ const PLATFORMS = [
   'freemodel',
   'beatapi',
   'apinex',
-  'onomeo',
   'iteracompute',
   'serpsearch',
   'brave',
@@ -125,7 +128,7 @@ const PLATFORMS = [
   'google', 'groq', 'cerebras', 'sail', 'electronhub', 'experiential', 'router9', 'septor', 'clod', 'speechify', 'blaze', 'lucidity', 'airforce', 'dreamprompting', 'waterfall', 'bai', 'radeon', 'nvidia', 'mistral',
   'openrouter', 'cohere', 'tavily', 'exa', 'firecrawl', 'linkup', 'parallel', 'keenable', 'cloudflare', 'zhipu', 'ollama',
   'kilo', 'pollinations', 'llm7', 'huggingface', 'opencode', 'ovh', 'agnes', 'reka', 'siliconflow',
-  'routeway', 'bazaarlink', 'ainative', 'aion', 'anyapi', 'powertokens', 'cheapllm', 'llmkiwi', 'tokenreply', 'puter', 'requesty', 'navy', 'nara', 'sealion', 'orcarouter', 'unorouter', 'xkiro', 'modelscope',
+  'routeway', 'bazaarlink', 'ainative', 'aion', 'anyapi', 'powertokens', 'cheapllm', 'llmkiwi', 'tokenreply', 'puter', 'requesty', 'navy', 'nara', 'sealion', 'orcarouter', 'unorouter', 'xkiro', 'modelscope', 'modelscopeintl',
   'qianfan', 'volcengine', 'longcat', 'xfyun', 'aihorde', 'custom',
 ] as const;
 
@@ -838,6 +841,10 @@ keysRouter.post('/', async (req: Request, res: Response) => {
   const isKeyless = resolveProvider(platform)?.keyless === true;
   const rawKey = parsed.data.key?.trim() ?? '';
 
+  if (platform === 'stackbilt' && rawKey && rawKey !== 'no-key') {
+    res.status(400).json({ error: { message: 'Stackbilt supports anonymous use only; leave the key blank.' } });
+    return;
+  }
   const formatError = specialistKeyError(platform, rawKey);
   if (formatError) { res.status(400).json({ error: { message: formatError } }); return; }
   if (platform === 'speechflow' && !speechFlowCredentials(rawKey)) {
