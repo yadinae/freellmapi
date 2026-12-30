@@ -1823,6 +1823,13 @@ const routeKey = (r: PausedRoute): string => `${r.platform}:${r.modelId}:${r.key
  *  out to be refusals. Our own rate windows and caps never pass. */
 function hasNothingToWaitFor(line: string): boolean {
   if (line.endsWith(': ruled out earlier this request')) return true;
+  // Phase 7 priority-mode skips are just as wait-proof: a tool-benched or
+  // margin-violating row stays skipped for this request shape, and a
+  // ruled-out provider/target does not come back by waiting.
+  if (line.endsWith(': tool-benched, skipped in priority mode')) return true;
+  if (line.endsWith(': context window below the safety margin, skipped in priority mode')) return true;
+  if (line.endsWith(': provider ruled out earlier this request')) return true;
+  if (/: shares Google target .* with ruled-out route$/.test(line)) return true;
   const reasons = /key\(s\) — (.*)$/.exec(line)?.[1];
   if (reasons?.split(', ').every(r => /^(?:cooldown|already-failed-this-request|no-resolved-provider|decrypt-error):\d+$/.test(r))) return true;
   return ['config', 'too_large', 'no_vision', 'no_tools', 'no_structured'].includes(classifyRoutingDiagLine(line));

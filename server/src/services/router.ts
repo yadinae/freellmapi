@@ -2555,6 +2555,11 @@ export function getOrderedFusionChain(estimatedTokens: number, exactOutputReserv
     return allowMarginViolators && fitsContextWindowStrict(e.context_window, estimatedTokens);
   };
   const servableFilter = (allowMarginViolators: boolean) => chain.filter(e => {
+    // Consent gate, same as walkChain: contributor routes that can retain
+    // user data (kilo beam/lfm) and meganova/kado need an explicit pin;
+    // a fusion auto-pick is never that consent.
+    if (e.platform === 'kilo' && ['reflection/beam-contributor', 'liquid/lfm-3-1.7b:free'].includes(e.model_id)) return false;
+    if (e.platform === 'meganova' || e.platform === 'kado') return false;
     if (!passesContextGate(e, allowMarginViolators)) return false;
     const keyIds = keysByPlatform.get(e.platform);
     if (!keyIds) return false;
