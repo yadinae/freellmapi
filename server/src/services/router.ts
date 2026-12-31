@@ -2779,7 +2779,23 @@ function walkChain(estimatedTokens = 1000, skipKeys?: Set<string>, preferredMode
   if (preferredModelDbId) {
     const idx = sortedChain.findIndex(e => e.model_db_id === preferredModelDbId);
     if (idx >= 0) {
-      moveToTierFront(sortedChain, idx);
+      // Pin beats tier: an explicit client pin (named model, not auto/sticky)
+      // goes to the absolute front, same as an injected pin below; sticky
+      // preference stays inside its tier.
+      const row = sortedChain[idx];
+      const named = explicitModel?.trim() ?? '';
+      const explicitPin = named !== ''
+        && !/^auto(:|$)/i.test(named)
+        && (named === row.model_id || named === `${row.platform}:${row.model_id}` || named === `${row.platform}/${row.model_id}`);
+      if (explicitPin) {
+        // Clone before retiering: chain rows are shared with the cache and
+        // across attempts; mutating tier_rank would leak the pin into later
+        // auto/sticky requests and break strict tier order.
+        sortedChain.splice(idx, 1);
+        sortedChain.unshift(sortedChain.some(e => e.tier_rank != null) ? { ...row, tier_rank: -1 } : row);
+      } else {
+        moveToTierFront(sortedChain, idx);
+      }
     } else {
       // The requested model is not in the current routing chain (e.g. it's a
       // custom model or not added to the active profile). We must fulfill the

@@ -128,6 +128,26 @@ describe('routing tiers (#2557)', () => {
     expect(route.modelDbId).toBe(dull);
   });
 
+  it('explicit client pin wins over tiers even when the pinned row is in the chain', async () => {
+    const profile = addProfile('pinned');
+    const dull = addModel('pinned-dull', 900);
+    const bright = addModel('pinned-bright', 1);
+    addToChain(profile, dull, 1);
+    addToChain(profile, bright, 2);
+    await request('PUT', `/api/profiles/${profile}/routing-tiers`, [
+      { name: 'Paid', rank: 1, modelDbIds: [dull] },
+      { name: 'Free', rank: 2, modelDbIds: [bright] },
+    ]);
+    const route = routeRequest(1000, undefined, bright, false, false, undefined,
+      resolveRoutingChain('auto:pinned').chain, false, undefined, 0, undefined, undefined, 'pinned-bright');
+    expect(route.modelDbId).toBe(bright);
+    // Pin must not leak into later auto requests reusing the same rows.
+    const chain = resolveRoutingChain('auto:pinned').chain;
+    routeRequest(1000, undefined, bright, false, false, undefined, chain, false, undefined, 0, undefined, undefined, 'pinned-bright');
+    const auto = routeRequest(1000, undefined, undefined, false, false, undefined, chain, false, undefined, 0, undefined, undefined, 'auto');
+    expect(auto.modelDbId).toBe(dull);
+  });
+
   describe('with a tier per model', () => {
     let profile: number, dull: number, bright: number;
     beforeEach(async () => {

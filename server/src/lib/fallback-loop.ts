@@ -999,14 +999,27 @@ export function recordRetryableFailureSkips(route: RouteResult, err: any, state:
   //   the full function would exempt it (needs first error transient +
   //   retry empty completion with skipBench on the same hop);
   // - a retry truncated-stream error does not advance truncationStreaks;
-  // - a retry suspended-account verdict gets no skipPlatforms (the
-  //   provider-level branch only fires on 5xx/degraded shapes);
-  // - a retry 402/bare-403 does not advance the key streaks booked inside
-  //   applyCooldownForError (#2490/#2429).
+  // - a retry 402/bare-403 that is not an account refusal does not advance
+  //   the key streaks booked inside applyCooldownForError (#2490/#2429).
   // Each needs the retry error to carry that specific shape on top of an
   // already-retried hop; the first failure's booking still stands, and
   // the next request re-books normally. Fixing them means routing the
   // retry error through the same gates — deferred, not forgotten.
+  // Account/plan refusal on the retry (#2706): the bench is the whole point
+  // — without it every later request re-pays this hop. Book the cooldown
+  // (incl. cross-platform account verdicts) exactly as the full path does;
+  // penalty/breaker stay single-counted via the first failure.
+  if (classifyAttemptError(err) === 'account_refused' || isAccountSuspendedError(err)) {
+    // The refusal reason is recovered later from the request-log row beside
+    // the bench (#2706); the retry error gets no logFailure row, so write
+    // the error row here or the bench reads as an ordinary cooldown.
+    logRequest(route.platform, route.modelId, route.keyId, 'error', 0, 0, 0,
+      sanitizeProviderErrorMessage(err?.message) || 'account refused');
+    applyCooldownForError(route, err, state.skipKeys);
+    if (isAccountSuspendedError(err) && route.platform !== 'custom') {
+      state.skipPlatforms.add(route.platform);
+    }
+  }
   noteModelNotFound(route, err, routing.retiredNow);
   learnLimitFromError(route.modelDbId, err);
   if (state.wantsTools === true && classifyAttemptError(err) === 'provider_bad_request') {

@@ -20,10 +20,11 @@ import {
   classifyAttemptError,
   cooldownDecisionForError,
   recordRetryableFailure,
+  recordRetryableFailureSkips,
   newFallbackState,
   exhaustedRetryError,
 } from '../../lib/fallback-loop.js';
-import { isOnCooldown, clearCooldownsForKey, MODEL_FORBIDDEN_COOLDOWN_MS } from '../../services/ratelimit.js';
+import { isOnCooldown, clearCooldownsForKey, getAccountRefusal, MODEL_FORBIDDEN_COOLDOWN_MS } from '../../services/ratelimit.js';
 import { getAllPenalties, type RouteResult } from '../../services/router.js';
 
 const err = (status: number, text: string) => Object.assign(new Error(text), { status });
@@ -140,6 +141,16 @@ describe('a 403 that refuses the account or the plan (#2706)', () => {
     expect(state.skipKeys.has(`${r.platform}:${r.modelId}:${r.keyId}`)).toBe(true);
     expect(state.skipModels.has(r.modelDbId)).toBe(false);
     expect(getAllPenalties().find(p => p.modelDbId === r.modelDbId)).toBeUndefined();
+    clearCooldownsForKey(r.keyId);
+  });
+
+  it('benches when the refusal arrives on the manual same-hop retry (skips path)', () => {
+    const r = route();
+    const state = newFallbackState();
+    recordRetryableFailureSkips(r, e403(ACCOUNT_GATES[1], 'VoidAI'), state);
+    expect(isOnCooldown(r.platform, r.modelId, r.keyId)).toBe(true);
+    expect(state.skipModels.has(r.modelDbId)).toBe(false);
+    expect(getAccountRefusal(r.platform, r.modelId, r.keyId)).not.toBeNull();
     clearCooldownsForKey(r.keyId);
   });
 });

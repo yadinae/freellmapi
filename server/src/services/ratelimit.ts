@@ -2094,15 +2094,41 @@ export interface PausedRoute {
  * refused accounts (#2706): the end of that bench brings nothing back.
  */
 export function summarizePausedRoutes(routes: readonly PausedRoute[], now = Date.now()): PausedKeysSummary {
+  // Dedupe first: one request pushes the same route once per attempt that
+  // found it paused, and each duplicate used to re-run the cooldown queries.
+  const unique = [...new Map(routes.map(r => [`${r.platform}:${r.modelId}:${r.keyId}`, r])).values()];
+  // One batched query for every route's persisted bench (expiry + source),
+  // instead of persistedCooldownExpiry + getCooldownSource per route.
+  const persisted = new Map<string, { expiresAtMs: number; source: CooldownSource }>();
+  if (unique.length > 0) {
+    // Pair-IN over the PK, chunked: a key_id-only IN scans the table.
+    const rows = withDb(db => {
+      const out: { platform: string; model_id: string; key_id: number; expires_at_ms: number; source: CooldownSource }[] = [];
+      for (let i = 0; i < unique.length; i += 200) {
+        const chunk = unique.slice(i, i + 200);
+        out.push(...db.prepare(`
+          SELECT platform, model_id, key_id, expires_at_ms, source
+            FROM rate_limit_cooldowns
+           WHERE (platform, model_id, key_id) IN (VALUES ${chunk.map(() => '(?, ?, ?)').join(', ')})
+        `).all(...chunk.flatMap(r => [r.platform, r.modelId, r.keyId])) as typeof out);
+      }
+      return out;
+    }) ?? [];
+    for (const row of rows) {
+      persisted.set(`${row.platform}:${row.model_id}:${row.key_id}`, { expiresAtMs: row.expires_at_ms, source: row.source });
+    }
+  }
   const soonestByKey = new Map<number, number>();
-  for (const { platform, modelId, keyId } of routes) {
-    const expiry = persistedCooldownExpiry(platform, modelId, keyId)
+  for (const { platform, modelId, keyId } of unique) {
+    const bench = persisted.get(`${platform}:${modelId}:${keyId}`);
+    const expiry = bench?.expiresAtMs
       ?? cooldowns.get(`${platform}:${modelId}:${keyId}:cooldown`);
     if (!expiry || expiry <= now) continue;
     const known = soonestByKey.get(keyId);
     if (known !== undefined && known <= expiry) continue;
-    if (getCooldownSource(platform, modelId, keyId) === 'checkin') continue;
-    if (getAccountRefusal(platform, modelId, keyId, now) !== null) continue;
+    if (bench?.source === 'checkin') continue;
+    // Refusal lookup only for tier benches (its own query gates on that).
+    if (bench?.source === 'tier' && getAccountRefusal(platform, modelId, keyId, now) !== null) continue;
     soonestByKey.set(keyId, expiry);
   }
   const returns = [...soonestByKey.values()];
