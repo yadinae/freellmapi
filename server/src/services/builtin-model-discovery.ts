@@ -15,6 +15,7 @@ import { CloudflareNeuronCapError } from './cloudflare-neurons.js';
 import { isAbortLikeError } from '../lib/error-classify.js';
 import { clearCatalogModelTombstone, isCatalogModelTombstoned } from './model-state.js';
 import { customModelSeed } from './custom-model-seed.js';
+import { familySeedFromCatalog, loadCatalogRatings, reseedMedianDiscoveredRows } from './model-family-seed.js';
 import { minContextWindowFloor } from '../lib/min-context-window.js';
 import { ensureModelInProfiles } from './profile-models.js';
 import { customModelSyncFreePatterns, customModelSyncIntervalMs } from './custom-model-sync.js';
@@ -355,6 +356,14 @@ export function registerDiscoveredModels(
   return db.transaction(() => {
     const result: RegisterDiscoveredResult = { created: [], existing: [], tombstoned: [] };
     const seed = customModelSeed(db);
+    // Same-family catalog rating beats the median seed (model-family-seed.ts);
+    // speed stays median — serving speed is per-platform, not per-family.
+    const catalogRatings = loadCatalogRatings(db);
+    // Rows registered before their family was catalog-rated (or before
+    // inheritance existed) still carry the median seed; re-seed them now
+    // that a discovery pass is running anyway. Hand-tuned rows don't match
+    // the median shape and are untouched.
+    reseedMedianDiscoveredRows(db, catalogRatings);
     const exists = db.prepare("SELECT 1 FROM models WHERE platform = ? AND model_id = ? AND endpoint_scope = ''");
     const insert = db.prepare(`
       INSERT INTO models
@@ -383,12 +392,13 @@ export function registerDiscoveredModels(
         }
         clearCatalogModelTombstone(db, 'chat', platform, entry.modelId);
       }
+      const family = familySeedFromCatalog(catalogRatings, entry.modelId);
       insert.run({
         platform,
         modelId: entry.modelId,
-        intelligenceRank: seed.intelligenceRank,
+        intelligenceRank: family?.intelligenceRank ?? seed.intelligenceRank,
         speedRank: seed.speedRank,
-        sizeLabel: seed.sizeLabel,
+        sizeLabel: family?.sizeLabel ?? seed.sizeLabel,
         contextWindow: entry.contextWindow ?? null,
         vision: entry.vision ? 1 : 0,
         source: DISCOVERED_MODEL_SOURCE,

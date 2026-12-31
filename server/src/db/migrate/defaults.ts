@@ -71,6 +71,7 @@ import * as routingTiers from '../migrations/20261223_000001_routing_tiers.js';
 import * as removeLogfareProvider from '../migrations/20261224_000001_remove_logfare_provider.js';
 import * as requestMaxTokens from '../migrations/20261225_000001_request_max_tokens.js';
 import * as removeOnomeoProvider from '../migrations/20261227_000001_remove_onomeo_provider.js';
+import * as discoveredFamilyBackfill from '../migrations/20261231_000001_discovered_family_backfill.js';
 
 export interface MigrationModule {
   up(db: Db): void;
@@ -153,6 +154,7 @@ export const ROUTING_TIERS_FILENAME = '20261223_000001_routing_tiers.ts';
 export const REMOVE_LOGFARE_PROVIDER_FILENAME = '20261224_000001_remove_logfare_provider.ts';
 export const REQUEST_MAX_TOKENS_FILENAME = '20261225_000001_request_max_tokens.ts';
 export const REMOVE_ONOMEO_PROVIDER_FILENAME = '20261227_000001_remove_onomeo_provider.ts';
+export const DISCOVERED_FAMILY_BACKFILL_FILENAME = '20261231_000001_discovered_family_backfill.ts';
 
 export const DEFAULT_MIGRATIONS: readonly DefaultMigration[] = [
   { filename: LEGACY_BASELINE_FILENAME, module: legacyBaseline },
@@ -227,4 +229,5 @@ export const DEFAULT_MIGRATIONS: readonly DefaultMigration[] = [
   { filename: REMOVE_LOGFARE_PROVIDER_FILENAME, module: removeLogfareProvider },
   { filename: REQUEST_MAX_TOKENS_FILENAME, module: requestMaxTokens },
   { filename: REMOVE_ONOMEO_PROVIDER_FILENAME, module: removeOnomeoProvider },
+  { filename: DISCOVERED_FAMILY_BACKFILL_FILENAME, module: discoveredFamilyBackfill },
 ];

@@ -75,6 +75,7 @@ const ROUTING_TIERS_FILENAME = '20261223_000001_routing_tiers.ts';
 const REMOVE_LOGFARE_PROVIDER_FILENAME = '20261224_000001_remove_logfare_provider.ts';
 const REQUEST_MAX_TOKENS_FILENAME = '20261225_000001_request_max_tokens.ts';
 const REMOVE_ONOMEO_PROVIDER_FILENAME = '20261227_000001_remove_onomeo_provider.ts';
+const DISCOVERED_FAMILY_BACKFILL_FILENAME = '20261231_000001_discovered_family_backfill.ts';
 
 interface SchemaRow {
   type: string;
@@ -197,6 +198,7 @@ describe('migration round trip', () => {
         REMOVE_LOGFARE_PROVIDER_FILENAME,
         REQUEST_MAX_TOKENS_FILENAME,
         REMOVE_ONOMEO_PROVIDER_FILENAME,
+        DISCOVERED_FAMILY_BACKFILL_FILENAME,
       ]);
     } finally {
       db.close();
